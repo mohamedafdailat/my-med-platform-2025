@@ -6,7 +6,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { usePayment } from '../contexts/PaymentContext';
-import { hasAdminAccess } from '../utils/access';
+import { hasAdminAccess, hasPaidSubscription } from '../utils/access';
 
 const LoadingSpinner = ({ language = 'fr' }) => (
   <div className="min-h-screen flex items-center justify-center bg-gray-100">
@@ -152,6 +152,7 @@ const ProtectedRoute = ({ children, requiredRole, isPaidRequired, featureName })
 
   const { isAdmin, isStudent } = userRoleCheck;
   const hasUnlimitedAccess = isAdmin || user.customClaims?.unlimitedAccess === true;
+  const isPaid = hasPaidSubscription(user);
 
   // Check role requirements
   if (requiredRole) {
@@ -164,7 +165,7 @@ const ProtectedRoute = ({ children, requiredRole, isPaidRequired, featureName })
   }
 
   // Check subscription requirements with enhanced error handling
-  if (isPaidRequired && !hasUnlimitedAccess && user.subscriptionStatus !== 'paid') {
+  if (isPaidRequired && !hasUnlimitedAccess && !isPaid) {
     // Afficher l'interface d'erreur d'abonnement
     return (
       <SubscriptionRequiredError 
@@ -176,7 +177,7 @@ const ProtectedRoute = ({ children, requiredRole, isPaidRequired, featureName })
 
   // Check specific feature access (pour un contrôle plus granulaire)
   if (featureName && !hasUnlimitedAccess) {
-    const hasAccess = checkFeatureAccess(featureName, user.subscriptionStatus);
+    const hasAccess = checkFeatureAccess(featureName, isPaid ? 'paid' : 'unpaid');
     if (!hasAccess) {
       return (
         <SubscriptionRequiredError 
@@ -202,7 +203,7 @@ export const PaidFeatureWrapper = ({ children, featureName, fallbackComponent = 
   }
 
   // Check access
-  const hasAccess = checkFeatureAccess(featureName, user?.subscriptionStatus);
+  const hasAccess = checkFeatureAccess(featureName, hasPaidSubscription(user) ? 'paid' : 'unpaid');
   
   if (!hasAccess) {
     return fallbackComponent || (

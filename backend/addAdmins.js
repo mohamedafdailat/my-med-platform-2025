@@ -1,5 +1,6 @@
 import { auth } from './src/config/firebase.js';
 import { db } from './src/config/firebase.js';
+import { Timestamp } from 'firebase-admin/firestore';
 
 async function addUser(email, password, displayName, role = 'student', semester = null) {
   try {
@@ -27,7 +28,7 @@ async function addUser(email, password, displayName, role = 'student', semester 
           type: 'annual',
           status: 'active',
           startDate: new Date().toISOString(),
-          endDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
+          validUntil: Timestamp.fromMillis(Date.now() + 365 * 24 * 60 * 60 * 1000),
           paymentMethod: 'credit_card',
           lastPayment: new Date().toISOString(),
           amount: 299.99,

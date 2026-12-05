@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import Card from '../components/Card';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { getVisibleDocuments } from '../services/contentService';
+import { getCoursePage } from '../services/contentService';
+import { toDate } from '../utils/dates';
 import PlaceholderImage from '../components/PlaceholderImage';
 
 const Courses = () => {
@@ -14,7 +15,15 @@ const Courses = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [courses, setCourses] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const [nextCursor, setNextCursor] = useState(null);
+  const pageRequest = useRef(null);
+  const uid = user?.uid;
+  const category = selectedCategory === 'all' ? undefined : selectedCategory;
+  const search = searchQuery.trim();
+  const loadError = language === 'fr'
+    ? 'Erreur lors du chargement des cours.' : 'خطأ أثناء تحميل الدروس.';
 
   const getLocalizedText = (value, fallback = '') => {
     if (!value) return fallback;
@@ -23,35 +32,54 @@ const Courses = () => {
   };
 
   useEffect(() => {
-    const fetchCourses = async () => {
+    if (!uid) return;
+    pageRequest.current?.abort();
+    const controller = new AbortController();
+    setNextCursor(null);
+    setRefreshing(true);
+    setError('');
+    const timer = setTimeout(async () => {
       try {
-        setLoading(true);
-        setError('');
-
-        const documents = await getVisibleDocuments('courses', user);
-
-        const coursesList = documents
-          .map((docSnap) => ({
-            id: docSnap.id,
-            ...docSnap.data(),
-          }))
-          .filter((course) => course.status !== 'inactive' || user.customClaims?.role === 'admin');
-
-        setCourses(coursesList);
-      } catch (err) {
-        console.error('Error fetching courses:', err);
-        setError(
-          language === 'fr'
-            ? 'Erreur lors du chargement des cours.'
-            : 'خطأ أثناء تحميل الدروس.'
-        );
+        const page = await getCoursePage({ category, search, language, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setCourses(page.courses);
+        setNextCursor(page.nextCursor);
+      } catch {
+        if (!controller.signal.aborted) {
+          setCourses([]);
+          setError(loadError);
+        }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-    };
+    }, search ? 220 : 0);
 
-    fetchCourses();
-  }, [language, user]);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      pageRequest.current?.abort();
+    };
+  }, [category, language, loadError, search, uid]);
+
+  const loadMore = async () => {
+    const controller = new AbortController();
+    pageRequest.current = controller;
+    setRefreshing(true);
+    setError('');
+    try {
+      const page = await getCoursePage({ category, search, language, cursor: nextCursor, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setCourses((current) => [...new Map([...current, ...page.courses].map((course) => [course.id, course])).values()]);
+      setNextCursor(page.nextCursor);
+    } catch {
+      if (!controller.signal.aborted) setError(loadError);
+    } finally {
+      if (!controller.signal.aborted) setRefreshing(false);
+    }
+  };
 
   const categories = useMemo(
     () => [
@@ -98,19 +126,7 @@ const Courses = () => {
   };
 
   const formatDate = (value) => {
-    if (!value) return '';
-
-    let date;
-
-    if (typeof value?.toDate === 'function') {
-      date = value.toDate();
-    } else {
-      date = new Date(value);
-    }
-
-    if (Number.isNaN(date.getTime())) return '';
-
-    return date.toLocaleDateString(language === 'fr' ? 'fr-FR' : 'ar-MA');
+    return toDate(value)?.toLocaleDateString(language === 'fr' ? 'fr-FR' : 'ar-MA') || '';
   };
 
   const getDifficultyBadge = (level) => {
@@ -152,27 +168,7 @@ const Courses = () => {
     return categoryMap[category] || 'course';
   };
 
-  const filteredCourses = useMemo(() => {
-    return courses
-      .filter((course) => {
-        if (selectedCategory === 'all') return true;
-        return course.category === selectedCategory;
-      })
-      .filter((course) => {
-        const search = searchQuery.trim().toLowerCase();
-        if (!search) return true;
-
-        const title = getLocalizedText(course.title).toLowerCase();
-        const description = getLocalizedText(course.description).toLowerCase();
-        const category = String(course.category || '').toLowerCase();
-
-        return (
-          title.includes(search) ||
-          description.includes(search) ||
-          category.includes(search)
-        );
-      });
-  }, [courses, selectedCategory, searchQuery, language]);
+  const filteredCourses = courses;
 
   const renderCourseImage = (course) => {
     const title = getLocalizedText(
@@ -306,6 +302,7 @@ const Courses = () => {
               }
               className="w-full px-6 py-4 pr-12 text-lg border border-gray-200 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white shadow-sm transition-all duration-200 hover:shadow-md"
               value={searchQuery}
+              maxLength={150}
               onChange={(event) => setSearchQuery(event.target.value)}
             />
 
@@ -365,14 +362,14 @@ const Courses = () => {
           </svg>
 
           {language === 'fr'
-            ? `${filteredCourses.length} cours trouvé${
+            ? `${filteredCourses.length} cours affiché${
                 filteredCourses.length > 1 ? 's' : ''
               }`
             : `تم العثور على ${filteredCourses.length} دورة`}
         </span>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8" aria-busy={refreshing}>
         {filteredCourses.length > 0 ? (
           filteredCourses.map((course) => {
             const difficulty = getDifficultyBadge(
@@ -524,15 +521,17 @@ const Courses = () => {
             </div>
 
             <h3 className="text-xl font-semibold text-gray-900 mb-2">
-              {language === 'fr'
-                ? 'Aucun cours trouvé'
-                : 'لم يتم العثور على دورات'}
+              {nextCursor
+                ? (language === 'fr' ? 'Aucun résultat dans cette page' : 'لا توجد نتائج في هذه الصفحة')
+                : (language === 'fr' ? 'Aucun cours trouvé' : 'لم يتم العثور على دورات')}
             </h3>
 
             <p className="text-gray-500 mb-6 max-w-md mx-auto">
-              {language === 'fr'
-                ? 'Aucun cours ne correspond à vos critères de recherche. Essayez de modifier vos filtres.'
-                : 'لا توجد دورات تتطابق مع معايير البحث الخاصة بك. حاول تعديل المرشحات.'}
+              {nextCursor
+                ? (language === 'fr' ? 'Affichez la suite pour poursuivre la recherche.' : 'اعرض المزيد لمتابعة البحث.')
+                : (language === 'fr'
+                  ? 'Aucun cours ne correspond à vos critères de recherche. Essayez de modifier vos filtres.'
+                  : 'لا توجد دورات تتطابق مع معايير البحث الخاصة بك. حاول تعديل المرشحات.')}
             </p>
 
             {(searchQuery || selectedCategory !== 'all') && (
@@ -553,6 +552,13 @@ const Courses = () => {
         )}
       </div>
 
+      {nextCursor && (
+        <div className="mt-8 text-center">
+          <button type="button" onClick={loadMore} disabled={refreshing} className="rounded-xl border border-blue-200 px-6 py-3 font-semibold text-blue-700 disabled:opacity-50">
+            {language === 'fr' ? 'Afficher plus de cours' : 'عرض المزيد من الدورات'}
+          </button>
+        </div>
+      )}
       {filteredCourses.length > 6 && (
         <div className="text-center mt-12">
           <button

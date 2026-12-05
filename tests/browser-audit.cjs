@@ -113,8 +113,9 @@ const syntheticPdf = () => {
     // Synthetic privileges only; this URL can never point to production.
     const authResponse = await fetch('http://127.0.0.1:19099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'audit-admin@example.test', password, returnSecureToken: true }) });
     const token = (await authResponse.json()).idToken;
+    const validThrough = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
     for (const id of ['audit-student', 'audit-other']) {
-      const response = await fetch(`http://127.0.0.1:5180/api/users/${id}`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ subscriptionStatus: 'paid', role: 'student' }) });
+      const response = await fetch(`http://127.0.0.1:5180/api/users/${id}`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ subscriptionStatus: 'paid', role: 'student', subscription: { type: 'student_plus', validThrough } }) });
       assert.equal(response.status, 200);
     }
     await student.goto(origin + '/quizzes');

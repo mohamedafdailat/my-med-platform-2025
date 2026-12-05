@@ -2,6 +2,7 @@
 
 import SemesterSelect, { validContentSemester } from '../components/SemesterSelect';
 import ContentSemesterEditor from '../components/ContentSemesterEditor';
+import CourseEditorialEditor from '../components/CourseEditorialEditor';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -13,7 +14,6 @@ import {
   PlusCircle,
   Trash2,
   UploadCloud,
-  XCircle,
 } from 'lucide-react';
 
 import { useLanguage } from '../contexts/LanguageContext';
@@ -35,23 +35,24 @@ import {
 const MAX_PDF_SIZE_MB = 50;
 const MAX_PDF_SIZE_BYTES = MAX_PDF_SIZE_MB * 1024 * 1024;
 
+const emptyCourse = () => ({
+  title: { fr: '', ar: '' },
+  description: { fr: '', ar: '' },
+  category: 'anatomy',
+  semester: '',
+  difficulty: 'beginner',
+  estimatedDuration: '',
+  pdfFile: null,
+  pdfUrl: '',
+  pdfSource: 'url',
+});
+
 const AdminCourses = () => {
   const { language } = useLanguage();
   const isRTL = language === 'ar';
 
   const [courses, setCourses] = useState([]);
-  const [newCourse, setNewCourse] = useState({
-    title: { fr: '', ar: '' },
-    description: { fr: '', ar: '' },
-    category: 'anatomy',
-    semester: '',
-    difficulty: 'beginner',
-    estimatedDuration: '',
-    pdfFile: null,
-    pdfUrl: '',
-    pdfSource: 'url',
-    status: 'active',
-  });
+  const [newCourse, setNewCourse] = useState(emptyCourse);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -64,8 +65,8 @@ const AdminCourses = () => {
         fr: {
           pageTitle: 'Gestion des cours',
           pageSubtitle:
-            'Ajoutez, consultez et supprimez les cours disponibles sur la plateforme.',
-          addCourse: 'Ajouter un cours',
+            'Préparez vos cours, vérifiez leurs références et publiez-les dans la bibliothèque.',
+          addCourse: 'Créer un brouillon de cours',
           courseList: 'Cours existants',
           titleFr: 'Titre en français',
           titleAr: 'Titre en arabe',
@@ -82,8 +83,8 @@ const AdminCourses = () => {
           uploadPdf: 'Importer un fichier PDF',
           url: 'URL',
           selectedFile: 'Fichier sélectionné',
-          addButton: 'Ajouter le cours',
-          adding: 'Ajout en cours...',
+          addButton: 'Enregistrer le brouillon',
+          adding: 'Enregistrement…',
           loading: 'Chargement...',
           noCourses: 'Aucun cours disponible pour le moment.',
           seePdf: 'Voir le PDF',
@@ -98,11 +99,10 @@ const AdminCourses = () => {
           loadError: 'Erreur lors du chargement des cours.',
           addError: 'Erreur lors de l’ajout du cours.',
           deleteError: 'Erreur lors de la suppression.',
-          addSuccess: 'Cours ajouté avec succès !',
+          addSuccess: 'Brouillon enregistré. Retrouvez-le dans la liste des cours.',
           deleteSuccess: 'Cours supprimé avec succès.',
           uploadProgress: 'Progression upload',
-          active: 'Actif',
-          inactive: 'Inactif',
+          inactive: 'Cours désactivé',
           pdfStored: 'PDF stocké',
           pdfExternal: 'PDF externe',
           modules: 'modules',
@@ -125,8 +125,8 @@ const AdminCourses = () => {
         ar: {
           pageTitle: 'إدارة الدروس',
           pageSubtitle:
-            'أضف الدروس، اعرضها، واحذف المحتوى المتاح على المنصة.',
-          addCourse: 'إضافة درس',
+            'أعدّ الدروس وراجع مصادرها قبل نشرها في المكتبة.',
+          addCourse: 'إنشاء مسودة درس',
           courseList: 'الدروس الحالية',
           titleFr: 'العنوان بالفرنسية',
           titleAr: 'العنوان بالعربية',
@@ -143,8 +143,8 @@ const AdminCourses = () => {
           uploadPdf: 'رفع ملف PDF',
           url: 'رابط',
           selectedFile: 'الملف المحدد',
-          addButton: 'إضافة الدرس',
-          adding: 'جاري الإضافة...',
+          addButton: 'حفظ المسودة',
+          adding: 'جارٍ الحفظ…',
           loading: 'جاري التحميل...',
           noCourses: 'لا توجد دروس حالياً.',
           seePdf: 'عرض PDF',
@@ -159,11 +159,10 @@ const AdminCourses = () => {
           loadError: 'خطأ أثناء تحميل الدروس.',
           addError: 'خطأ أثناء إضافة الدرس.',
           deleteError: 'خطأ أثناء الحذف.',
-          addSuccess: 'تمت إضافة الدرس بنجاح !',
+          addSuccess: 'تم حفظ المسودة. ستجدها في قائمة الدروس.',
           deleteSuccess: 'تم حذف الدرس بنجاح.',
           uploadProgress: 'تقدم الرفع',
-          active: 'نشط',
-          inactive: 'غير نشط',
+          inactive: 'درس معطّل',
           pdfStored: 'PDF مخزن',
           pdfExternal: 'PDF خارجي',
           modules: 'وحدات',
@@ -206,18 +205,7 @@ const AdminCourses = () => {
   };
 
   const resetForm = () => {
-    setNewCourse({
-      title: { fr: '', ar: '' },
-      description: { fr: '', ar: '' },
-      category: 'anatomy',
-    semester: '',
-      difficulty: 'beginner',
-      estimatedDuration: '',
-      pdfFile: null,
-      pdfUrl: '',
-      pdfSource: 'url',
-      status: 'active',
-    });
+    setNewCourse(emptyCourse());
     setUploadProgress(0);
   };
 
@@ -308,7 +296,7 @@ const AdminCourses = () => {
       let pdfUrl = '';
       let pdfFileName = '';
       let pdfStoragePath = '';
-      let pdfType = newCourse.pdfSource === 'upload' ? 'storage' : 'external';
+      const pdfType = newCourse.pdfSource === 'upload' ? 'storage' : 'external';
 
       if (newCourse.pdfSource === 'url') {
         pdfUrl = newCourse.pdfUrl.trim();
@@ -359,7 +347,10 @@ const AdminCourses = () => {
         pdfType,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-        status: newCourse.status,
+        status: 'active',
+        editorialStatus: 'draft',
+        sourceReference: '',
+        verifiedOn: '',
         modules: [],
         hasPdf: Boolean(pdfUrl),
         hasQuiz: false,
@@ -387,6 +378,10 @@ const AdminCourses = () => {
       setSaving(false);
       setUploadProgress(0);
     }
+  };
+
+  const updateCourseListItem = (courseId, fields) => {
+    setCourses(items => items.map(item => item.id === courseId ? { ...item, ...fields } : item));
   };
 
   const handleDelete = async (course) => {
@@ -788,20 +783,11 @@ const AdminCourses = () => {
                   <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
                     <div className="flex-1">
                       <div className="mb-2 flex flex-wrap items-center gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold ${
-                            course.status === 'active'
-                              ? 'bg-green-100 text-green-700'
-                              : 'bg-gray-200 text-gray-600'
-                          }`}
-                        >
-                          {course.status === 'active' ? (
-                            <CheckCircle className="h-3 w-3" />
-                          ) : (
-                            <XCircle className="h-3 w-3" />
-                          )}
-                          {course.status === 'active' ? t.active : t.inactive}
-                        </span>
+                        {course.status === 'inactive' && (
+                          <span className="rounded-full bg-gray-200 px-3 py-1 text-xs font-bold text-gray-700">
+                            {t.inactive}
+                          </span>
+                        )}
 
                         {course.category && (
                           <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700">
@@ -848,7 +834,13 @@ const AdminCourses = () => {
                         </span>
                       </div>
 
-                      <ContentSemesterEditor collectionName="courses" item={course} language={language} onUpdated={fetchCourses} />
+                      <ContentSemesterEditor
+                        collectionName="courses"
+                        item={course}
+                        language={language}
+                        onUpdated={fields => updateCourseListItem(course.id, fields)}
+                      />
+                      <CourseEditorialEditor course={course} language={language} onUpdated={updateCourseListItem} />
                       {(course.pdfUrl || course.pdfStoragePath) && (
                         <div className="mt-4">
                           <a

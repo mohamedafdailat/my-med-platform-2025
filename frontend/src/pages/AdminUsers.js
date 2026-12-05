@@ -269,6 +269,7 @@ const AdminUsers = () => {
         subscriptionStatus: getSubscriptionStatus(user),
         subscription: {
           type: getSubscriptionType(user),
+          ...(user.validThroughInput ? { validThrough: user.validThroughInput } : {}),
         },
       };
 
@@ -278,7 +279,6 @@ const AdminUsers = () => {
         prev.map((item) =>
           item.id === user.id
             ? {
-                ...item,
                 ...data,
               }
             : item
@@ -560,6 +560,9 @@ const AdminUsers = () => {
                             <option value="student">{t.student}</option>
                             <option value="monthly">Mensuel</option>
                             <option value="annual">Annuel</option>
+                            <option value="student_plus">{language === 'fr' ? 'Étudiant Plus' : 'طالب بلس'}</option>
+                            <option value="premium">{language === 'fr' ? 'Premium Révision' : 'مراجعة بريميوم'}</option>
+                            <option value="annual_student">{language === 'fr' ? 'Annuel Étudiant' : 'الخطة السنوية للطالب'}</option>
                           </select>
                         </td>
 
@@ -583,6 +586,17 @@ const AdminUsers = () => {
                               <option value="inactive">{t.inactive}</option>
                             </select>
 
+                            {['paid', 'active'].includes(subscriptionStatus) && (
+                              <label className="flex flex-col gap-1 text-xs text-gray-700">
+                                {language === 'fr' ? 'Dernier jour d’accès (UTC)' : 'آخر يوم للوصول (UTC)'}
+                                <input
+                                  type="date"
+                                  value={user.validThroughInput ?? user.subscription?.validThrough ?? ''}
+                                  onChange={(event) => handleLocalChange(user.id, 'validThroughInput', event.target.value)}
+                                  className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm"
+                                />
+                              </label>
+                            )}
                             <span
                               className={`inline-flex w-fit rounded-full border px-3 py-1 text-xs font-semibold ${statusBadgeClass(
                                 subscriptionStatus

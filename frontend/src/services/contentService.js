@@ -1,12 +1,23 @@
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { hasAdminAccess } from '../utils/access';
+import api from './api';
+
+export const getCoursePage = async ({ limit = 24, cursor, category, search, language, signal } = {}) => {
+  const { data } = await api.get('/courses', { params: { limit, cursor, category, search, language }, signal });
+  return data;
+};
 
 // Rules enforce the same boundaries; filtering only in React is insufficient.
-export const getVisibleDocuments = async (name, user, { onlyOwn = false } = {}) => {
+export const getVisibleDocuments = async (name, user, { onlyOwn = false, limit, category } = {}) => {
   if (!user?.uid) return [];
+  if (name === 'courses') {
+    if (onlyOwn) return [];
+    const { courses } = await getCoursePage({ limit, category });
+    return courses.map(({ id, ...data }) => ({ id, data: () => data }));
+  }
   const personalCollection = ['quizzes', 'flashcards'].includes(name);
-  const institutionalCollection = ['courses', 'videos', 'qcms'].includes(name);
+  const institutionalCollection = ['videos', 'qcms'].includes(name);
   if (!personalCollection && !institutionalCollection) throw new Error('Unsupported content collection');
   const ref = collection(db, name);
   const ownerField = name === 'quizzes' ? 'creatorId' : 'ownerId';

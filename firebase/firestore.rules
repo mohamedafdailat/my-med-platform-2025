@@ -5,13 +5,44 @@ service cloud.firestore {
     function adminAccess() { return signedIn() && request.auth.token.get('role', '') == 'admin' && request.auth.token.get('adminAccessVersion', 0) == 1; }
     function owns(data, field) { return signedIn() && data.get(field, '') == request.auth.uid; }
     function validSemester(value) { return value is string && value.matches('^([1-9]|1[0-2])$'); }
-    function profileSemester() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('semester', '');
+    function ownProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function paidSubscription(profile) {
+      let rawSubscription = profile.get('subscription', {});
+      let subscription = rawSubscription is map ? rawSubscription : {};
+      let validUntil = subscription.get('validUntil', null);
+      let deadline = validUntil == null ? subscription.get('endDate', null) : validUntil;
+      let status = profile.get('subscriptionStatus', null);
+      return (status == null ? subscription.get('status', 'unpaid') : status) in ['paid', 'active']
+        && (deadline == null || (deadline is timestamp && request.time < deadline));
     }
     function semesterAccess(data) {
       let semester = data.get('semester', '');
       return adminAccess() || (signedIn() && (request.auth.token.get('unlimitedAccess', false) == true
-        || ((semester == 'all' || validSemester(semester)) && (semester == 'all' || semester == profileSemester()))));
+        || (paidSubscription(ownProfile()) && (semester == 'all'
+          || (validSemester(semester) && semester == ownProfile().get('semester', ''))))));
+    }
+    function canReadCourse(data) {
+      return adminAccess() || (data.get('editorialStatus', 'published') == 'published'
+        && data.get('status', '') != 'inactive' && semesterAccess(data));
+    }
+    function validEditorialMetadata(data) {
+      return data.get('sourceReference', '') is string && data.get('sourceReference', '').size() <= 500
+        && data.get('verifiedOn', '') is string
+        && (data.get('verifiedOn', '') == '' || data.verifiedOn.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
+    }
+    function validCourseTransition(before, after) {
+      let previous = before.get('editorialStatus', 'published');
+      let next = after.get('editorialStatus', 'published');
+      let explicitPublication = after.get('editorialStatus', '') == 'published';
+      let unchanged = before.get('editorialStatus', null) == after.get('editorialStatus', null);
+      return validEditorialMetadata(after) && (!explicitPublication ||
+        (after.get('sourceReference', '').size() > 0 && after.get('verifiedOn', '').size() > 0
+          && (after.get('semester', '') == 'all' || validSemester(after.get('semester', '')))))
+        && (unchanged || next == 'draft'
+        || (previous == 'draft' && next == 'in_review')
+        || (previous == 'in_review' && explicitPublication));
     }
     function visible(data, field) {
       return adminAccess() || (signedIn() && (
@@ -59,6 +90,31 @@ service cloud.firestore {
       allow write: if false; // Prevent direct writes to history
     }
 
+    match /userProgress/{userId}/courses/{courseId} {
+      function isOwnCourseProgress() {
+        return signedIn() && request.auth.uid == userId;
+      }
+      function isValidCourseProgress() {
+        let progress = request.resource.data;
+        return progress.keys().hasOnly(['lastModuleId', 'completedModuleIds', 'updatedAt'])
+          && progress.lastModuleId is string
+          && progress.lastModuleId.size() > 0 && progress.lastModuleId.size() <= 160
+          && progress.completedModuleIds is list && progress.completedModuleIds.size() <= 500
+          && progress.completedModuleIds.toSet().size() == progress.completedModuleIds.size()
+          && progress.updatedAt == request.time
+          && canReadCourse(get(/databases/$(database)/documents/courses/$(courseId)).data);
+      }
+      allow get: if isOwnCourseProgress();
+      allow list: if isOwnCourseProgress() && request.query.limit <= 20;
+      allow create: if isOwnCourseProgress() && isValidCourseProgress()
+        && (request.resource.data.completedModuleIds.size() == 0
+          || request.resource.data.completedModuleIds == [request.resource.data.lastModuleId]);
+      allow update: if isOwnCourseProgress() && isValidCourseProgress()
+        && request.resource.data.completedModuleIds.hasAll(resource.data.completedModuleIds)
+        && request.resource.data.completedModuleIds.toSet().difference(resource.data.completedModuleIds.toSet())
+          .hasOnly([request.resource.data.lastModuleId]);
+    }
+
     match /quizzes/{quizId} {
       allow read: if visible(resource.data, 'creatorId');
       allow create: if adminAccess() || privateCreate('creatorId');
@@ -72,8 +128,12 @@ service cloud.firestore {
     }
 
     match /courses/{courseId} {
-      allow read: if semesterAccess(resource.data);
-      allow write: if adminAccess();
+      allow get: if canReadCourse(resource.data);
+      allow list: if adminAccess();
+      allow create: if adminAccess() && request.resource.data.get('editorialStatus', '') == 'draft'
+        && validEditorialMetadata(request.resource.data);
+      allow update: if adminAccess() && validCourseTransition(resource.data, request.resource.data);
+      allow delete: if adminAccess();
     }
 
     match /videos/{videoId} {

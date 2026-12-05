@@ -23,9 +23,10 @@ const password = 'LocalOnly-123456!';
     assert.equal(response.status, 200, 'Run the integration suite first to create local demo accounts.');
     const { idToken } = await response.json();
     assert.ok(idToken);
+    const validThrough = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
     const paid = await fetch('http://127.0.0.1:5180/api/users/audit-student', {
       method: 'PATCH', headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ subscriptionStatus: 'paid', role: 'student', disabled: false }),
+      body: JSON.stringify({ subscriptionStatus: 'paid', role: 'student', disabled: false, subscription: { type: 'student_plus', validThrough } }),
     });
     assert.equal(paid.status, 200, 'The local demo API must be running on port 5180.');
     const now = new Date();
@@ -49,6 +50,7 @@ const password = 'LocalOnly-123456!';
     const batch = db.batch();
     const oldAttempts = await db.collection('quiz_attempts').where('userId', '==', 'audit-student').get();
     oldAttempts.docs.forEach(document => batch.delete(document.ref));
+    batch.delete(db.collection('userProgress').doc('audit-student').collection('courses').doc('experience-anatomy'));
     fixtures.forEach(([id, data], index) => batch.set(db.collection('videos').doc(id), { status: 'active', uploadedBy: 'audit-admin', uploadedAt: ago(index), ...data }));
     [
       ['experience-anatomy', { fr: 'Anatomie : construire ses repères', ar: 'التشريح: بناء المعالم الأساسية' }, 'anatomy', '1'],
@@ -56,6 +58,10 @@ const password = 'LocalOnly-123456!';
     ].forEach(([id, title, category, semester]) => batch.set(db.collection('courses').doc(id), {
       title, description: { fr: 'Un cours de démonstration pour préparer votre prochaine séance.', ar: 'درس تجريبي للتحضير لجلسة المراجعة القادمة.' },
       category, semester, status: 'active', createdAt: ago(1), uploadedAt: ago(1), pdfStoragePath: 'courses/pdfs/experience-demo.pdf',
+      ...(id === 'experience-anatomy' ? { editorialStatus: 'published', sourceReference: 'Manuel pédagogique de démonstration', verifiedOn: '2026-10-12', modules: [
+        { title: { fr: 'Introduction au cours', ar: 'مقدمة الدرس' }, content: { fr: 'Contenu historique.', ar: 'محتوى الدرس.' } },
+        { id: 'anatomy-practice', title: { fr: 'Application pratique', ar: 'التطبيق العملي' }, content: { fr: 'Exercice de démonstration.', ar: 'تمرين تجريبي.' } },
+      ] } : {}),
     }));
     [
       ['experience-cardio-quiz', { fr: 'Quiz : le cycle cardiaque', ar: 'اختبار: الدورة القلبية' }, 'cardiology', '1'],

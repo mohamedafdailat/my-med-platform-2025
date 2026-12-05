@@ -1,5 +1,6 @@
 import express from 'express';
-import { canReadSemester, getContentAccess } from './contentAccess.js';
+import { canReadCourse, canReadSemester, getContentAccess } from './contentAccess.js';
+import { deadlineMillis } from './subscriptionAccess.js';
 
 const URL_LIFETIME_MS = 10 * 60 * 1000;
 
@@ -73,12 +74,18 @@ export const createMediaAccessRouter = ({ auth, db, bucket, authenticate }) => {
       const snapshot = await db.collection(kind).doc(id).get();
       if (!snapshot.exists) return res.status(404).json({ error: 'Contenu introuvable.' });
       const data = snapshot.data();
-      if (!canReadSemester(data, access)) return res.status(403).json({ error: 'Accès à ce contenu interdit.' });
+      const canRead = kind === 'courses' ? canReadCourse(data, access) : canReadSemester(data, access);
+      if (!canRead) return res.status(403).json({ error: 'Accès à ce contenu interdit.' });
       const filePath = resolveMediaPath({ kind, data, bucketName: bucket.name });
       const file = bucket.file(filePath);
       const [exists] = await file.exists();
       if (!exists) return res.status(404).json({ error: 'Fichier introuvable.' });
-      const expiresAt = new Date(Date.now() + URL_LIFETIME_MS);
+      const now = Date.now();
+      const deadline = access.administrator || access.unlimitedAccess
+        ? NaN : deadlineMillis(access.deadline);
+      const expiry = Math.min(now + URL_LIFETIME_MS, Number.isFinite(deadline) ? deadline : Infinity);
+      if (expiry <= now) return res.status(403).json({ error: 'Accès à ce contenu interdit.' });
+      const expiresAt = new Date(expiry);
       const [url] = await file.getSignedUrl({ version: 'v4', action: 'read', expires: expiresAt });
       return res.json({ url, expiresAt: expiresAt.toISOString() });
     } catch (error) {

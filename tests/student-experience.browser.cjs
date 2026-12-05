@@ -53,6 +53,23 @@ execFileSync(process.execPath, [path.join(__dirname, 'student-experience-fixture
     await fits('mobile dashboard');
     await capture('dashboard-mobile.png');
     await page.setViewportSize({ width: 1440, height: 1000 });
+    await navigate('/courses/experience-anatomy');
+    await page.getByRole('heading', { name: 'Introduction au cours', exact: true }).waitFor();
+    await page.getByText('Manuel pédagogique de démonstration', { exact: true }).waitFor();
+    await page.locator('time[datetime="2026-10-12"]').waitFor();
+    await page.getByRole('button', { name: 'Marquer comme terminé', exact: true }).click();
+    await page.getByRole('button', { name: 'Terminé', exact: true }).waitFor();
+    await page.getByRole('button', { name: /Application pratique/ }).click();
+    await page.getByRole('heading', { name: 'Application pratique', exact: true }).waitFor();
+    await navigate('/dashboard');
+    const resumeLink = page.getByRole('link', { name: 'Reprendre mon cours', exact: true });
+    await resumeLink.waitFor();
+    assert.equal(await resumeLink.getAttribute('href'), '/courses/experience-anatomy');
+    assert.match(await page.locator('.sd-next-card p').innerText(), /50\s*%/);
+    await resumeLink.click();
+    await page.reload();
+    await page.getByRole('heading', { name: 'Application pratique', exact: true }).waitFor();
+    await page.getByText(/^Progression:\s*50\s*%$/).waitFor();
     await navigate('/videos');
     await page.locator('.vl-card').first().waitFor();
     assert.ok(await page.locator('.vl-card').count() >= 6);
@@ -93,9 +110,10 @@ execFileSync(process.execPath, [path.join(__dirname, 'student-experience-fixture
     await capture('videos-arabic-mobile.png');
     await navigate('/dashboard');
     await page.locator('.student-space[dir="rtl"] .sd-content[aria-busy="false"]').waitFor();
+    await page.getByRole('link', { name: 'استئناف درسي', exact: true }).waitFor();
     await fits('Arabic dashboard mobile');
     await capture('dashboard-arabic-mobile.png');
     assert.deepEqual(errors, [], 'Unexpected browser errors');
-    console.log('PASS dashboard real activity 7/30 days, accessible table, video search/categories/sorting/views/share, semester isolation, mobile 320/390/768, Arabic RTL, no uncaught errors.');
+    console.log('PASS dashboard real activity 7/30 days, course progress and resume after reload, accessible table, video search/categories/sorting/views/share, semester isolation, mobile 320/390/768, Arabic RTL, no uncaught errors.');
   } finally { await context.close(); await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

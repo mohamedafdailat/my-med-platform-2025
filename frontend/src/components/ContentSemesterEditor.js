@@ -14,7 +14,7 @@ export default function ContentSemesterEditor({ collectionName, item, language, 
     setBusy(true); setMessage('');
     try {
       await updateDoc(doc(db, collectionName, item.id), { semester });
-      await onUpdated?.();
+      await onUpdated?.({ semester });
       setMessage(ar ? 'تم الحفظ.' : 'Semestre enregistré.');
     } catch { setMessage(ar ? 'تعذر الحفظ.' : 'Impossible d’enregistrer le semestre.'); }
     finally { setBusy(false); }

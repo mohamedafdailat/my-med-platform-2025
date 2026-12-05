@@ -32,9 +32,15 @@ Pour les anciennes données : attribuer une visibilité explicite, normaliser le
 
 Déployer l'application, vérifier sa santé, appliquer les données et les claims, puis activer les règles validées sans délai. Les comptes supprimés sont inscrits dans `accountRevocations` (écriture serveur uniquement), ce qui bloque leurs anciens jetons dans Firestore et la recréation de leur profil. `adminAccessVersion: 1` écarte les anciens jetons admin dans Firestore et Storage. Supprimer ensuite les comptes Auth, révoquer les jetons de téléchargement permanents, et vérifier les deux comptes conservés et les fichiers avec des sessions neuves. Ne jamais publier les sauvegardes, mots de passe, clés privées ou URL signées dans Git.
 
-## Limites connues
+## Abonnements et progression
 
-Le contrôle de l'abonnement reste le mécanisme existant, distinct de cette isolation des données. Le raccordement bancaire, les paiements et leur contrôle côté serveur restent à traiter avant la commercialisation.
+L’accès à la bibliothèque exige un abonnement actif côté interface, API et règles Firestore. L’admin indique la formule et le dernier jour d’accès UTC. Le serveur stocke l’échéance en Timestamp Firestore et journalise les modifications. Les accès historiques payés sans date conservent leurs droits. Avant tout import, convertir les échéances historiques encore valides au format texte en `subscription.validUntil` (Timestamp). Le paiement en ligne reste indisponible.
+
+Les nouveaux cours sont des brouillons. Ils passent par une vérification avant publication avec une source et une date. Les cours historiques sans statut éditorial restent publiés. Le catalogue des cours utilise l’API paginée, et Firestore protège également la lecture directe et la progression.
+
+La progression est privée par étudiant et par cours. Elle enregistre les modules terminés et le dernier module consulté. Le tableau de bord propose de reprendre les cours encore accessibles.
+
+## Limites connues
 
 Auth et Firestore ne partagent pas de transaction. L'API compense une modification Auth si l'écriture du profil échoue. La désactivation/rétrogradation révoque les sessions pour l'API ; un jeton Firebase déjà émis peut rester utilisable directement auprès de Firestore jusqu'à son expiration. Les modifications sensibles nécessitent une reconnexion.
 

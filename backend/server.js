@@ -1,7 +1,8 @@
 import express from 'express';
 import { createLearningContentRouter } from './src/routes/learningContent.js';
 import { createMediaAccessRouter } from './src/routes/mediaAccess.js';
-import { canReadSemester, getContentAccess, isContentSemester } from './src/routes/contentAccess.js';
+import { canReadSemester, getContentAccess, hasCatalogueAccess, isContentSemester } from './src/routes/contentAccess.js';
+import { createCourseCatalogueRouter } from './src/routes/courseCatalogue.js';
 import admin from 'firebase-admin';
 import cors from 'cors';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -545,7 +546,11 @@ app.use('/api/quizzes', createLearningContentRouter({ auth: admin.auth(), db, au
 app.get('/api/videos', authenticate, async (req, res) => {
   try {
     const contentAccess = await getContentAccess({ auth: admin.auth(), db, uid: req.user.uid });
-    const snapshot = await db.collection('videos').get();
+    if (!hasCatalogueAccess(contentAccess)) return res.status(403).json({ error: 'Abonnement actif requis.' });
+    const ref = db.collection('videos');
+    const query = contentAccess.administrator || contentAccess.unlimitedAccess ? ref
+      : ref.where('semester', 'in', contentAccess.semester ? ['all', contentAccess.semester] : ['all']);
+    const snapshot = await query.get();
     const videos = snapshot.docs.filter(docSnap => canReadSemester(docSnap.data(), contentAccess)).map((docSnap) => ({
       id: docSnap.id,
       ...docSnap.data(),
@@ -617,21 +622,7 @@ app.post(
    Courses
 ========================================================= */
 
-app.get('/api/courses', authenticate, async (req, res) => {
-  try {
-    const contentAccess = await getContentAccess({ auth: admin.auth(), db, uid: req.user.uid });
-    const snapshot = await db.collection('courses').get();
-    const courses = snapshot.docs.filter(docSnap => canReadSemester(docSnap.data(), contentAccess)).map((docSnap) => ({
-      id: docSnap.id,
-      ...docSnap.data(),
-    }));
-
-    return res.status(200).json(courses);
-  } catch (error) {
-    console.error('Erreur lors de la récupération des cours:', error);
-    return res.status(500).json({ error: 'Erreur serveur' });
-  }
-});
+app.use('/api/courses', createCourseCatalogueRouter({ auth: admin.auth(), db, authenticate }));
 
 app.post(
   '/api/courses',
@@ -654,6 +645,7 @@ app.post(
 
       const courseData = {
         semester,
+        editorialStatus: 'draft',
         title,
         description: description || '',
         lessons: lessons || [],

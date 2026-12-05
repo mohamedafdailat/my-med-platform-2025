@@ -19,7 +19,7 @@ This project deploys as one Railway service:
 - Start command: `node backend/server.js`.
 - Health check: `/health`, timeout 120 seconds.
 
-The service is connected to GitHub. Push reviewed changes to `main` to deploy.
+The service is connected to GitHub. Merge a reviewed pull request into `main` to deploy.
 
 ## 1. Security Before Push
 
@@ -46,19 +46,11 @@ git status --ignored --short
 
 Confirm real environment files show as ignored and are not staged.
 
-## 3. Push To GitHub
+## 3. Verify and Merge on GitHub
 
-The repository should remain private.
+Keep the repository private. Open a pull request from a feature branch and wait for the `Build and tests` check in [Verify application](../.github/workflows/verify.yml). The check compiles React using a demo configuration and runs frontend unit tests and backend integration tests against isolated Firebase emulators. Require this check in the branch protection settings for `main` so that Railway receives verified changes.
 
-```bash
-git add Dockerfile .dockerignore .gitignore docs/DEPLOYMENT.md docs/SETUP.md backend frontend
-git status --short
-git diff --cached
-git commit -m "Prepare Railway deployment"
-git push origin main
-```
-
-Do not stage local `.env` files, backup env files, service-account JSON files, `repo_tree.txt`, or local test documents.
+Enable **Wait for CI** in the production Railway service settings to gate automatic deployments on the workflow run for the final commit on `main`. [Railway GitHub autodeploy documentation](https://docs.railway.com/deployments/github-autodeploys)
 
 ## 4. Deploy On Railway
 
@@ -136,9 +128,15 @@ Then test:
 - DocBuddy chatbot through `/api/ai/chat`.
 - Railway logs for Firebase parsing, CORS, CSP, and AI provider errors.
 
+Run the signed-in checks in a Railway staging service connected to a separate Firebase project before publishing significant changes to `main`. With fictional test accounts, verify that an eligible student can open a published course, read its protected PDF, submit a quiz and see the resulting score. Verify that students outside the course's semester or without course access cannot open it. Check that drafts and courses under review appear in the admin editor and stay hidden in the student library. Check both French and Arabic on mobile.
+
+The public health URLs confirm that Express is responding. Use the signed-in checks above to verify end-to-end availability following a release.
+
 ## 8. Rollback
 
 Use Railway deployment history to roll back the application to a compatible successful deployment. A code rollback does not restore Firestore data, Auth accounts, Storage metadata, or Firebase rules. After the access migration, do not restore the old broad read rules merely to make an old frontend work; use the encrypted migration backup and a coordinated recovery.
+
+Keep a backup schedule for Firestore, Auth and protected Storage files, and record the deployed Firebase rules and indexes with each release. Test a restoration in an isolated Firebase project before a migration. Check that users can sign in, relationships by user or course ID still resolve, and course files remain private.
 
 ## 9. Profile and content access changes
 
@@ -147,3 +145,9 @@ The access implementation introduces private generated content, a single adminis
 The Firebase rules and existing data need a coordinated rollout with the application. Prepare the account retention list and encrypted backup before deploying. `firebase.local.json` is only for the isolated demo emulators; `firebase.production.json` references the production rule sources and query index definitions. Always specify the intended Firebase project explicitly. The required list queries must be checked against the live indexes before activation.
 
 The retained admin needs both `role: admin` and `adminAccessVersion: 1` claims. The test student's unlimited entitlement is a server claim, never a browser-editable profile field. On initial authentication the app refreshes claims; users should reconnect after an access migration. Semester changes do not require changing a password.
+
+## 10. Course catalogue and progress
+
+Before deploying, check whether any current paid profile uses a future ISO string in `subscription.endDate`. Convert those dates to Firestore timestamps in `subscription.validUntil` before enforcing the new rules. Keep a copy of the active rules and record the current Railway deployment.
+
+Compile the new Firestore rules, deploy the application, then publish the compiled rules as soon as the new Railway deployment is live. The new browser loads the course catalogue through the API. Older browser tabs should reload once the rules take effect. Begin using the editorial workflow and tracking course progress after the new rules are active.

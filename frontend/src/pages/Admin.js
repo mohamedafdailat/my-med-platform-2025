@@ -18,14 +18,24 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
-  TrendingUp,
   Users,
   Video,
 } from 'lucide-react';
 
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../firebase';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getCountFromServer, query, where } from 'firebase/firestore';
+
+const countCollection = async (collectionName, ...constraints) => {
+  try {
+    const ref = query(collection(db, collectionName), ...constraints);
+    const snapshot = await getCountFromServer(ref);
+    return snapshot.data().count;
+  } catch (error) {
+    console.error(`Erreur stats ${collectionName}:`, error);
+    return null;
+  }
+};
 
 const AdminDashboard = () => {
   const { language } = useLanguage();
@@ -71,12 +81,11 @@ const AdminDashboard = () => {
           settings: 'Paramètres',
           settingsDesc: 'Configurer les options générales de la plateforme.',
           statsUsers: 'Utilisateurs',
-          statsPaidUsers: 'Abonnés payants',
+          statsPaidUsers: 'Abonnements marqués payés ou actifs',
           statsVideos: 'Vidéos',
-          statsCourses: 'Cours',
+          statsCourses: 'Cours, tous statuts',
           statsQuizzes: 'QCM',
           statsFlashcards: 'Flashcards',
-          activeContent: 'Contenu actif',
           refresh: 'Actualiser',
           loading: 'Chargement...',
           open: 'Ouvrir',
@@ -114,12 +123,11 @@ const AdminDashboard = () => {
           settings: 'الإعدادات',
           settingsDesc: 'تكوين الخيارات العامة للمنصة.',
           statsUsers: 'المستخدمون',
-          statsPaidUsers: 'المشتركون',
+          statsPaidUsers: 'اشتراكات بحالة مدفوع أو نشط',
           statsVideos: 'الفيديوهات',
-          statsCourses: 'الدروس',
+          statsCourses: 'الدروس بجميع حالاتها',
           statsQuizzes: 'الاختبارات',
           statsFlashcards: 'البطاقات',
-          activeContent: 'المحتوى النشط',
           refresh: 'تحديث',
           loading: 'جاري التحميل...',
           open: 'فتح',
@@ -138,18 +146,6 @@ const AdminDashboard = () => {
 
   const [lastUpdated, setLastUpdated] = useState('');
 
-  const countCollection = async (collectionName, filterActive = false) => {
-    try {
-      const ref = collection(db, collectionName);
-      const q = filterActive ? query(ref, where('status', '==', 'active')) : ref;
-      const snapshot = await getDocs(q);
-      return snapshot.size;
-    } catch (err) {
-      console.error(`Erreur stats ${collectionName}:`, err);
-      return null;
-    }
-  };
-
   const fetchStats = useCallback(async () => {
     try {
       setLoadingStats(true);
@@ -164,16 +160,11 @@ const AdminDashboard = () => {
         flashcardsCount,
       ] = await Promise.all([
         countCollection('users'),
-        getDocs(query(collection(db, 'users'), where('subscriptionStatus', '==', 'paid')))
-          .then((snap) => snap.size)
-          .catch((err) => {
-            console.error('Erreur stats paid users:', err);
-            return null;
-          }),
-        countCollection('videos', true),
-        countCollection('courses', true),
-        countCollection('qcms', true),
-        countCollection('flashcards', true),
+        countCollection('users', where('subscriptionStatus', 'in', ['paid', 'active'])),
+        countCollection('videos', where('status', '==', 'active')),
+        countCollection('courses'),
+        countCollection('qcms', where('status', '==', 'active')),
+        countCollection('flashcards', where('status', '==', 'active')),
       ]);
 
       const hasError = [
@@ -456,10 +447,6 @@ const AdminDashboard = () => {
                   </div>
                 </div>
 
-                <p className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-gray-400">
-                  <TrendingUp className="h-3.5 w-3.5" />
-                  {t.activeContent}
-                </p>
               </div>
             );
           })}

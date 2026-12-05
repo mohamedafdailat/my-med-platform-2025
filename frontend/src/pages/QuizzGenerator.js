@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { getVisibleDocuments } from '../services/contentService';
 import { toDate } from '../utils/dates';
+import { hasAdminAccess, hasPaidSubscription } from '../utils/access';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { toast } from 'react-toastify';
@@ -605,7 +606,7 @@ const QuizGenerator = () => {
     setProgress(10);
     setProcessingStage(t('analyzingContent'));
 
-    if (!user || (user.subscriptionStatus !== 'paid' && user.customClaims?.role !== 'admin' && !user.customClaims?.unlimitedAccess)) {
+    if (!user || (!hasPaidSubscription(user) && !hasAdminAccess(user.customClaims) && !user.customClaims?.unlimitedAccess)) {
       throw new Error(t('subscriptionRequired'));
     }
 

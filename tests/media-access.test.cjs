@@ -8,12 +8,20 @@ const express = backendRequire('express');
 
 // Pure local fakes: these tests never load a service account or call Cloud Storage.
 const bucketName = 'demo-medplatform-audit.firebasestorage.app';
-const profiles = { student: { semester: '1' }, other: { semester: '2' }, unlimited: { semester: '2' }, admin: {}, legacyAdmin: { semester: '1' }, disabled: { semester: '1' } };
+const profiles = {
+  student: { semester: '1', subscriptionStatus: 'paid' },
+  other: { semester: '2', subscriptionStatus: 'paid' },
+  unlimited: { semester: '2' }, admin: {},
+  legacyAdmin: { semester: '1', subscriptionStatus: 'paid' },
+  disabled: { semester: '1' }, unpaid: { semester: '1' },
+  expired: { semester: '1', subscriptionStatus: 'paid', subscription: { validUntil: '2000-01-01T00:00:00Z' } },
+};
 const accounts = {
   student: { customClaims: { role: 'student' } }, other: { customClaims: { role: 'student' } },
   unlimited: { customClaims: { role: 'student', unlimitedAccess: true } }, admin: { customClaims: { role: 'admin', adminAccessVersion: 1 } },
   legacyAdmin: { customClaims: { role: 'admin' } },
   disabled: { disabled: true, customClaims: { role: 'student' } },
+  unpaid: { customClaims: { role: 'student' } }, expired: { customClaims: { role: 'student' } },
 };
 const records = {
   courses: {
@@ -63,6 +71,8 @@ test('media denies anonymous, disabled and wrong-semester accounts before signin
   assert.equal((await request()).status, 401);
   assert.equal((await request('disabled')).status, 403);
   assert.equal((await request('other')).status, 403);
+  assert.equal((await request('unpaid')).status, 403);
+  assert.equal((await request('expired')).status, 403);
   assert.equal(signingCalls.length, beforeCount);
 });
 

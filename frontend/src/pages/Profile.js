@@ -4,6 +4,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { NavLink } from 'react-router-dom';
 import ProfileEditor from '../components/ProfileEditor';
 import { toDate } from '../utils/dates';
+import { getSubscriptionDeadline, hasPaidSubscription } from '../utils/access';
 
 const Profile = () => {
   const { user, loading, profileError } = useAuth();
@@ -29,16 +30,16 @@ const Profile = () => {
     );
   }
 
-  const isPaid = user.subscriptionStatus === 'paid';
+  const isPaid = hasPaidSubscription(user);
   const subscriptionText = isPaid
     ? (language === 'fr' ? 'Payé' : 'مدفوع')
     : (language === 'fr' ? 'Non payé' : 'غير مدفوع');
   const subscriptionClass = isPaid ? 'text-green-600' : 'text-red-600';
-  const planType = user.subscription?.planType || user.subscription?.type || (language === 'fr' ? 'Aucun plan' : 'لا يوجد خطة');
+  const planType = user.subscription?.type || user.subscription?.planType || (language === 'fr' ? 'Aucun plan' : 'لا يوجد خطة');
 
   // Parse end date and calculate remaining time
-  const endDate = toDate(user.subscription?.endDate);
-  const currentDate = new Date(); // Current date: August 4, 2025, 08:50 PM +01
+  const endDate = toDate(getSubscriptionDeadline(user));
+  const currentDate = new Date();
   let remainingDays = null;
 
   if (isPaid && endDate) {
@@ -48,8 +49,8 @@ const Profile = () => {
 
   const subscriptionDurationText = isPaid && endDate && remainingDays >= 0
     ? language === 'fr'
-      ? `Actif jusqu'au ${endDate.toLocaleDateString('fr-FR')} (${remainingDays} jours restants)`
-      : `نشط حتى ${endDate.toLocaleDateString('ar-EG', { numberingSystem: 'arab' })} (${remainingDays} أيام متبقية)`
+      ? `Actif jusqu'au ${endDate.toLocaleDateString('fr-FR', { timeZone: 'UTC' })} (${remainingDays} jours restants)`
+      : `نشط حتى ${endDate.toLocaleDateString('ar-EG', { numberingSystem: 'arab', timeZone: 'UTC' })} (${remainingDays} أيام متبقية)`
     : language === 'fr'
       ? 'Aucune durée d\'abonnement définie'
       : 'لا يوجد مدة اشتراك محددة';

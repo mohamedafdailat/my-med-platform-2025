@@ -1,9 +1,21 @@
 import express from 'express';
+import { Timestamp } from 'firebase-admin/firestore';
 import { hasAdminAccess, isSemester } from './contentAccess.js';
+import { deadlineMillis, isPaidStatus, subscriptionDeadline } from './subscriptionAccess.js';
 
 const roles = new Set(['student', 'teacher', 'admin', 'user']);
 const statuses = new Set(['unpaid', 'paid', 'free', 'active', 'inactive']);
-const plans = new Set(['free', 'student', 'monthly', 'annual']);
+const plans = new Set(['free', 'student', 'monthly', 'annual', 'student_plus', 'premium', 'annual_student']);
+
+const isValidDate = (value) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
+
+const subscriptionError = () => Object.assign(
+  new Error('Choisissez une formule payante et un dernier jour d’accès à venir.'), { status: 400 }
+);
 
 export const createRequireAdmin = (auth) => async (req, res, next) => {
   try {
@@ -37,8 +49,13 @@ export const createUserProfilesRouter = ({ auth, db, authenticate }) => {
     semester: data.semester || '',
     role: account?.customClaims?.role || 'student',
     unlimitedAccess: account?.customClaims?.unlimitedAccess === true,
-    subscriptionStatus: data.subscriptionStatus || 'unpaid',
-    subscription: data.subscription || {},
+    subscriptionStatus: data.subscriptionStatus ?? data.subscription?.status ?? 'unpaid',
+    subscription: {
+      ...(data.subscription || {}),
+      ...(Number.isFinite(deadlineMillis(subscriptionDeadline(data))) ? {
+        validThrough: new Date(deadlineMillis(subscriptionDeadline(data))).toISOString().slice(0, 10),
+      } : {}),
+    },
     createdAt: data.createdAt?.toDate?.().toISOString() || data.createdAt || account?.metadata.creationTime || null,
     disabled: account?.disabled || false,
     accountExists: Boolean(account),
@@ -85,8 +102,11 @@ export const createUserProfilesRouter = ({ auth, db, authenticate }) => {
         ('subscriptionStatus' in payload && !statuses.has(payload.subscriptionStatus)) ||
         ('disabled' in payload && typeof payload.disabled !== 'boolean') ||
         ('semester' in payload && !isSemester(payload.semester)) ||
-        ('subscription' in payload && (!payload.subscription ||
-          Object.keys(payload.subscription).some((key) => key !== 'type') || !plans.has(payload.subscription.type)))) {
+        ('subscription' in payload && (!payload.subscription || typeof payload.subscription !== 'object' ||
+          Array.isArray(payload.subscription) ||
+          Object.keys(payload.subscription).some((key) => !['type', 'validThrough'].includes(key)) ||
+          !plans.has(payload.subscription.type) ||
+          ('validThrough' in payload.subscription && !isValidDate(payload.subscription.validThrough))))) {
       return res.status(400).json({ error: 'Modification de profil invalide.' });
     }
     if (req.params.id === req.user.uid && (payload.disabled === true || (payload.role && payload.role !== 'admin'))) {
@@ -98,23 +118,47 @@ export const createUserProfilesRouter = ({ auth, db, authenticate }) => {
       return res.status(409).json({ error: 'La plateforme conserve un administrateur unique. La création d’un autre administrateur est désactivée.' });
     }
     const profileRef = db.collection('users').doc(req.params.id);
-    const current = (await profileRef.get()).data() || {};
     const updates = { updatedAt: new Date().toISOString() };
     if (payload.role) updates.role = payload.role;
     if ('semester' in payload) updates.semester = payload.semester;
-    if (payload.subscriptionStatus) updates.subscriptionStatus = payload.subscriptionStatus;
-    if (payload.subscription || payload.subscriptionStatus) {
-      updates.subscription = {
-        ...(current.subscription || {}),
-        ...(payload.subscription || {}),
-        ...(payload.subscriptionStatus ? { status: payload.subscriptionStatus } : {}),
-      };
-    }
     // Auth and Firestore cannot share a transaction. Restore Auth on a failed profile write.
+    let updatedProfile;
     try {
       if (payload.role) await auth.setCustomUserClaims(account.uid, { ...(account.customClaims || {}), role: payload.role });
       if ('disabled' in payload) await auth.updateUser(account.uid, { disabled: payload.disabled });
-      await profileRef.set(updates, { merge: true });
+      updatedProfile = await db.runTransaction(async (transaction) => {
+        const current = (await transaction.get(profileRef)).data() || {};
+        const update = { ...updates };
+        if (payload.subscription || payload.subscriptionStatus) {
+          const previousStatus = current.subscriptionStatus ?? current.subscription?.status ?? 'unpaid';
+          const previousType = current.subscription?.type ?? 'free';
+          const status = payload.subscriptionStatus ?? previousStatus;
+          const type = payload.subscription?.type ?? previousType;
+          const validThrough = payload.subscription?.validThrough;
+          const oldDeadline = subscriptionDeadline(current);
+          const deadline = validThrough ? Timestamp.fromDate(new Date(`${validThrough}T23:59:59.999Z`)) : oldDeadline;
+          const settingPaidAccess = isPaidStatus(status) && (!isPaidStatus(previousStatus) || type !== previousType || validThrough);
+          if (settingPaidAccess && (type === 'free' || !(deadline instanceof Timestamp) ||
+              !(deadlineMillis(deadline) > Date.now()))) throw subscriptionError();
+          const subscriptionChanged = status !== previousStatus || type !== previousType ||
+            (validThrough && deadlineMillis(deadline) !== deadlineMillis(oldDeadline));
+          if (subscriptionChanged) {
+            update.subscriptionStatus = status;
+            update.subscription = {
+              ...(current.subscription || {}), status, type,
+              ...(validThrough ? { validUntil: deadline } : {}),
+            };
+            const log = db.collection('admin').doc('subscriptionChanges').collection('events').doc();
+            transaction.set(log, {
+              userId: req.params.id, actorId: req.user.uid, recordedAt: Timestamp.now(),
+              previous: { status: previousStatus, type: previousType, validUntil: oldDeadline },
+              next: { status, type, validUntil: deadline },
+            });
+          }
+        }
+        transaction.set(profileRef, update, { merge: true });
+        return { ...current, ...update };
+      });
     } catch (error) {
       if (payload.role) await auth.setCustomUserClaims(account.uid, account.customClaims || {});
       if ('disabled' in payload) await auth.updateUser(account.uid, { disabled: account.disabled });
@@ -123,10 +167,11 @@ export const createUserProfilesRouter = ({ auth, db, authenticate }) => {
     if (payload.disabled === true || (payload.role && payload.role !== account.customClaims?.role)) {
       await auth.revokeRefreshTokens(account.uid);
     }
-    return res.json(profileView(account.uid, { ...current, ...updates }, await auth.getUser(account.uid)));
+    return res.json(profileView(account.uid, updatedProfile, await auth.getUser(account.uid)));
   }));
 
   router.use((error, req, res, next) => {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
     console.error('User profile API failed:', error.code || error.name);
     res.status(500).json({ error: 'Impossible de traiter le profil. Veuillez réessayer.' });
   });

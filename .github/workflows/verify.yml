@@ -1,0 +1,83 @@
+name: Verify application
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+            tests/package-lock.json
+      - name: Install dependencies
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix frontend
+          npm ci --prefix tests
+      - name: Check server syntax
+        run: node --check backend/server.js
+      - name: Run frontend unit tests
+        run: npm test --prefix frontend -- --watchAll=false --runInBand
+      - name: Build frontend with demo configuration
+        env:
+          # Match the Railway Docker build while keeping compilation errors fatal.
+          CI: 'false'
+          GENERATE_SOURCEMAP: 'false'
+          REACT_APP_FIREBASE_API_KEY: demo-key
+          REACT_APP_FIREBASE_AUTH_DOMAIN: demo-medplatform-audit.firebaseapp.com
+          REACT_APP_FIREBASE_PROJECT_ID: demo-medplatform-audit
+          REACT_APP_FIREBASE_STORAGE_BUCKET: demo-medplatform-audit.appspot.com
+          REACT_APP_FIREBASE_APP_ID: demo-app
+          REACT_APP_FIREBASE_MESSAGING_SENDER_ID: '123456789'
+        run: npm run build --prefix frontend
+      - name: Start isolated Firebase emulators
+        run: |
+          docker build --file tests/Dockerfile.firebase --tag medplatform:firebase-ci .
+          docker run --detach --name medplatform-firebase-ci \
+            --publish 127.0.0.1:19099:9099 \
+            --publish 127.0.0.1:18080:8080 \
+            --publish 127.0.0.1:19199:9199 \
+            medplatform:firebase-ci
+          for attempt in {1..60}; do
+            if docker logs medplatform-firebase-ci 2>&1 | grep -F 'All emulators ready' >/dev/null; then
+              exit 0
+            fi
+            if [ "$(docker inspect --format '{{.State.Running}}' medplatform-firebase-ci)" != 'true' ]; then
+              exit 1
+            fi
+            sleep 2
+          done
+          echo 'Firebase emulators did not become ready in time.' >&2
+          exit 1
+      - name: Run API and Firebase integration tests
+        run: npm test --prefix tests
+      - name: Show emulator logs on failure
+        if: failure()
+        run: |
+          if docker container inspect medplatform-firebase-ci >/dev/null 2>&1; then
+            docker logs --tail 200 medplatform-firebase-ci
+          fi
+      - name: Stop Firebase emulators
+        if: always()
+        run: |
+          if docker container inspect medplatform-firebase-ci >/dev/null 2>&1; then
+            docker rm --force medplatform-firebase-ci
+          fi

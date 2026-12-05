@@ -25,7 +25,8 @@ import {
   getOwnQuizAttempts,
   getVisibleDocuments,
 } from "../services/contentService";
-import { hasAdminAccess } from "../utils/access";
+import { getResumableCourse } from "../services/courseProgressService";
+import { hasAdminAccess, hasPaidSubscription } from "../utils/access";
 import "../styles/student-dashboard.css";
 
 const TEXT = {
@@ -57,6 +58,8 @@ const TEXT = {
       "Un cours pour comprendre, un quiz pour vous challenger : à vous de choisir.",
     explore: "Explorer les cours",
     openResource: "Découvrir cette ressource",
+    resumeCourse: "Reprendre mon cours",
+    courseProgress: "Progression du cours",
     completedCourses: "Cours terminés",
     recordedQuizzes: "Quiz effectués",
     masteredCards: "Cartes maîtrisées",
@@ -155,6 +158,8 @@ const TEXT = {
     nextDescription: "درس للفهم واختبار للتدرّب: اختر ما يناسبك.",
     explore: "استكشف الدروس",
     openResource: "اكتشف هذا المورد",
+    resumeCourse: "استئناف درسي",
+    courseProgress: "التقدّم في الدرس",
     completedCourses: "الدروس المكتملة",
     recordedQuizzes: "الاختبارات المنجزة",
     masteredCards: "البطاقات المتقنة",
@@ -324,6 +329,7 @@ const StudentDashboard = () => {
     accessKey: null,
     attempts: null,
     resources: [],
+    resumeCourse: null,
     failures: [],
     loading: true,
   });
@@ -333,7 +339,7 @@ const StudentDashboard = () => {
   const administrator = hasAdminAccess(user?.customClaims);
   const unlimited = user?.customClaims?.unlimitedAccess === true;
   const canAccess =
-    administrator || unlimited || user?.subscriptionStatus === "paid";
+    administrator || unlimited || hasPaidSubscription(user);
   const semester = user?.semester;
   const accessKey = JSON.stringify([
     uid,
@@ -352,6 +358,7 @@ const StudentDashboard = () => {
       accessKey,
       attempts: null,
       resources: [],
+      resumeCourse: null,
       failures: [],
       loading: true,
     });
@@ -366,8 +373,9 @@ const StudentDashboard = () => {
         getOwnQuizAttempts(uid),
         ...(canAccess
           ? [
-              getVisibleDocuments("courses", accessUser),
+              getVisibleDocuments("courses", accessUser, { limit: 12 }),
               getVisibleDocuments("quizzes", accessUser),
+              getResumableCourse(uid),
             ]
           : []),
       ]);
@@ -384,7 +392,7 @@ const StudentDashboard = () => {
           .sort((a, b) => (b.date?.getTime() || 0) - (a.date?.getTime() || 0));
       } else failures.push("attempts");
       const resources = [];
-      results.slice(1).forEach((result, index) => {
+      results.slice(1, 3).forEach((result, index) => {
         if (result.status !== "fulfilled") {
           failures.push("resources");
           return;
@@ -413,11 +421,13 @@ const StudentDashboard = () => {
         .flat()
         .filter(Boolean)
         .slice(0, 3);
+      if (results[3]?.status === "rejected") failures.push("courseProgress");
       setData({
         owner: uid,
         accessKey,
         attempts,
         resources: selection,
+        resumeCourse: results[3]?.status === "fulfilled" ? results[3].value : null,
         failures,
         loading: false,
       });
@@ -442,7 +452,7 @@ const StudentDashboard = () => {
   const currentData =
     data.owner === uid && data.accessKey === accessKey
       ? data
-      : { attempts: null, resources: [], failures: [], loading: true };
+      : { attempts: null, resources: [], resumeCourse: null, failures: [], loading: true };
   const attempts = currentData.attempts;
   const resources = currentData.resources;
   const loading = authLoading || currentData.loading;
@@ -468,6 +478,27 @@ const StudentDashboard = () => {
       ? user.displayName.trim().split(/\s+/)[0] || t.student
       : t.student;
   const nextResource = resources[0];
+  const resumeCourse = currentData.resumeCourse;
+  const nextStep = {
+    to: "/courses",
+    title: t.nextTitle,
+    description: t.nextDescription,
+    label: t.explore,
+  };
+  if (nextResource) {
+    nextStep.to = nextResource.to;
+    nextStep.title = resourceTitle(nextResource);
+    const fallback = nextResource.type === "course" ? t.courseFallbackDescription : t.quizFallbackDescription;
+    nextStep.description = localText(nextResource.description, language, fallback);
+    nextStep.label = t.openResource;
+  }
+  if (resumeCourse) {
+    const percentage = new Intl.NumberFormat(locale, { style: "percent" }).format(resumeCourse.percent / 100);
+    nextStep.to = `/courses/${encodeURIComponent(resumeCourse.id)}`;
+    nextStep.title = localText(resumeCourse.title, language, t.courseFallback);
+    nextStep.description = `${t.courseProgress} · ${percentage}`;
+    nextStep.label = t.resumeCourse;
+  }
   const statCards = [
     {
       key: "courses",
@@ -611,30 +642,10 @@ const StudentDashboard = () => {
                 </span>
               </div>
               <span className="sd-next-label">{t.nextStep}</span>
-              <h2>
-                {nextResource ? resourceTitle(nextResource) : t.nextTitle}
-              </h2>
-              <p>
-                {nextResource
-                  ? localText(
-                      nextResource.description,
-                      language,
-                      nextResource.type === "course"
-                        ? t.courseFallbackDescription
-                        : t.quizFallbackDescription,
-                    )
-                  : t.nextDescription}
-              </p>
-              <NavLink
-                to={
-                  canAccess ? nextResource?.to || "/courses" : "/subscription"
-                }
-              >
-                {canAccess
-                  ? nextResource
-                    ? t.openResource
-                    : t.explore
-                  : t.inactive}
+              <h2>{nextStep.title}</h2>
+              <p>{nextStep.description}</p>
+              <NavLink to={canAccess ? nextStep.to : "/subscription"}>
+                {canAccess ? nextStep.label : t.inactive}
                 <ArrowRight
                   size={16}
                   className="sd-directional"

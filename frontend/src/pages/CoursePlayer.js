@@ -4,7 +4,10 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../firebase/config';
 import { useAuth } from '../contexts/AuthContext';
 import { getVisibleDocuments } from '../services/contentService';
+import { getCourseProgress, saveCourseProgress } from '../services/courseProgressService';
 import { resolveMediaUrl, isProtectedMedia } from '../services/mediaService';
+import { hasAdminAccess } from '../utils/access';
+import { getCourseModules, summarizeCourseProgress } from '../utils/courseProgress';
 import {
   doc,
   getDoc,
@@ -12,15 +15,20 @@ import {
 
 const CoursePlayer = () => {
   const { id } = useParams();
-  const { language } = useLanguage();
   const { user } = useAuth();
+  return <CourseView key={JSON.stringify([user?.uid, id])} id={id} user={user} />;
+};
 
+const CourseView = ({ id, user }) => {
+  const { language } = useLanguage();
   const [course, setCourse] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [selectedModule, setSelectedModule] = useState(0);
+  const [selectedModuleId, setSelectedModuleId] = useState(null);
   const [relatedCourses, setRelatedCourses] = useState([]);
   const [completedModules, setCompletedModules] = useState([]);
+  const [progressError, setProgressError] = useState(false);
+  const [savingCompletion, setSavingCompletion] = useState(false);
 
   const isRTL = language === 'ar';
 
@@ -70,132 +78,114 @@ const CoursePlayer = () => {
     [language]
   );
 
-  const normalizeModules = useCallback(
-    (courseData) => {
-      const rawModules = Array.isArray(courseData?.modules)
-        ? courseData.modules
-        : Array.isArray(courseData?.lessons)
-        ? courseData.lessons
-        : [];
-
-      return rawModules.map((module, index) => {
-        if (typeof module === 'string') {
-          return {
-            id: `module-${index}`,
-            title:
-              language === 'fr'
-                ? `Module ${index + 1}`
-                : `الوحدة ${index + 1}`,
-            content: module,
-            pdfUrl: null,
-            videoUrl: null,
-          };
-        }
-
-        return {
-          id: module.id || `module-${index}`,
-          title: getLocalizedText(
-            module.title,
-            language === 'fr'
-              ? `Module ${index + 1}`
-              : `الوحدة ${index + 1}`
-          ),
-          content: getLocalizedText(module.content || module.description || (module.fr || module.ar ? module : null), ''),
-          pdfUrl: isProtectedMedia(module.pdfUrl || module.fileUrl) ? null : module.pdfUrl || module.fileUrl || null,
-          videoUrl: isProtectedMedia(module.videoUrl || module.youtubeUrl) ? null : module.videoUrl || module.youtubeUrl || null,
-        };
-      });
-    },
-    [getLocalizedText, language]
-  );
-
-  const fetchRelatedCourses = useCallback(
-    async (category, currentCourseId) => {
-      try {
-        const documents = await getVisibleDocuments('courses', user);
-        const courses = documents
-          .map((docSnap) => ({
-            id: docSnap.id,
-            ...docSnap.data(),
-          }))
-          .filter((relatedCourse) => relatedCourse.id !== currentCourseId && relatedCourse.category === category && relatedCourse.status !== 'inactive')
-          .slice(0, 3);
-
-        setRelatedCourses(courses);
-      } catch (err) {
-        console.error('Error fetching related courses:', err);
-      }
-    },
-    [user]
-  );
+  const uid = user?.uid;
+  const semester = user?.semester;
+  const role = user?.customClaims?.role;
+  const adminAccessVersion = user?.customClaims?.adminAccessVersion;
+  const unlimitedAccess = user?.customClaims?.unlimitedAccess;
+  const administrator = hasAdminAccess(user?.customClaims);
 
   useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    setProgressError(false);
+    setRelatedCourses([]);
+
     const fetchCourse = async () => {
       try {
-        setLoading(true);
-        setError('');
-
         const courseDoc = await getDoc(doc(db, 'courses', id));
-
+        if (!active) return;
         if (!courseDoc.exists()) {
-          setError(
-            language === 'fr'
-              ? 'Cours non trouvé.'
-              : 'الدورة غير موجودة.'
-          );
+          setError('not-found');
           return;
         }
 
-        const courseData = {
-          id: courseDoc.id,
-          ...courseDoc.data(),
-        };
-
-        if (courseData.status === 'inactive' && user.customClaims?.role !== 'admin') {
-          setError(
-            language === 'fr'
-              ? 'Cours non actif.'
-              : 'الدورة غير نشطة.'
-          );
+        const courseData = { ...courseDoc.data(), id: courseDoc.id };
+        if (courseData.status === 'inactive' && !administrator) {
+          setError('inactive');
           return;
         }
 
-        courseData.pdfUrl = await resolveMediaUrl('courses', id, courseData.pdfUrl, courseData.pdfStoragePath || courseData.filePath);
-        setCourse(courseData);
-        setSelectedModule(0);
-        setCompletedModules([]);
+        const courseModules = getCourseModules(courseData);
+        const [pdf, saved] = await Promise.all([
+          resolveMediaUrl('courses', id, courseData.pdfUrl, courseData.pdfStoragePath || courseData.filePath)
+            .then((url) => ({ url, unavailable: false }), () => ({ url: null, unavailable: true })),
+          uid && courseModules.length ? getCourseProgress(uid, id).catch(() => undefined) : null,
+        ]);
+        if (!active) return;
+        const { resumeModule } = summarizeCourseProgress(courseModules, saved);
+        setCourse({ ...courseData, resolvedPdfUrl: pdf.url, pdfUnavailable: pdf.unavailable });
+        setSelectedModuleId(resumeModule?.id || null);
+        setCompletedModules(Array.isArray(saved?.completedModuleIds) ? saved.completedModuleIds : []);
+        if (saved === undefined) setProgressError(true);
+        else if (uid && resumeModule) {
+          saveCourseProgress(uid, id, resumeModule.id).catch(() => {
+            if (active) setProgressError(true);
+          });
+        }
 
         if (courseData.category) {
-          await fetchRelatedCourses(courseData.category, courseData.id);
+          const accessUser = { uid, semester, customClaims: { role, adminAccessVersion, unlimitedAccess } };
+          getVisibleDocuments('courses', accessUser, { category: courseData.category, limit: 4 }).then((documents) => {
+            if (!active) return;
+            setRelatedCourses(documents
+              .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id }))
+              .filter((related) => related.id !== id && related.category === courseData.category && related.status !== 'inactive')
+              .slice(0, 3));
+          }).catch((err) => console.error('Error fetching related courses:', err));
         }
       } catch (err) {
-        console.error('Error fetching course:', err);
-        setError(
-          language === 'fr'
-            ? 'Erreur lors du chargement du cours.'
-            : 'خطأ أثناء تحميل الدورة.'
-        );
+        if (active) {
+          console.error('Error fetching course:', err);
+          setError('load');
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
     fetchCourse();
-  }, [id, language, fetchRelatedCourses]);
+    return () => { active = false; };
+  }, [id, uid, semester, role, adminAccessVersion, unlimitedAccess, administrator]);
 
-  const modules = useMemo(() => normalizeModules(course), [course, normalizeModules]);
-  const currentModule = modules[selectedModule] || null;
+  const modules = useMemo(() => getCourseModules(course).map((module, index) => {
+    const pdfUrl = module.pdfUrl || module.fileUrl || null;
+    const videoUrl = module.videoUrl || module.youtubeUrl || null;
+    return {
+      id: module.id,
+      title: getLocalizedText(module.title, isRTL ? `الوحدة ${index + 1}` : `Module ${index + 1}`),
+      content: getLocalizedText(module.content),
+      courseDocument: module.courseDocument,
+      pdfUrl: isProtectedMedia(pdfUrl) ? null : pdfUrl,
+      videoUrl: isProtectedMedia(videoUrl) ? null : videoUrl,
+    };
+  }), [course, isRTL, getLocalizedText]);
+  const selectedModule = Math.max(0, modules.findIndex((module) => module.id === selectedModuleId));
+  const currentModule = modules[selectedModule];
+  const { completed, percent: progress } = summarizeCourseProgress(modules, { completedModuleIds: completedModules });
 
-  const progress =
-    modules.length > 0
-      ? Math.round((completedModules.length / modules.length) * 100)
-      : 0;
+  const handleModuleSelect = async (moduleId) => {
+    setSelectedModuleId(moduleId);
+    setProgressError(false);
+    try {
+      await saveCourseProgress(uid, id, moduleId);
+    } catch {
+      setProgressError(true);
+    }
+  };
 
-  const handleModuleComplete = (moduleIndex) => {
-    setCompletedModules((prev) => {
-      if (prev.includes(moduleIndex)) return prev;
-      return [...prev, moduleIndex];
-    });
+  const handleModuleComplete = async (moduleId) => {
+    setSavingCompletion(true);
+    setProgressError(false);
+    try {
+      await saveCourseProgress(uid, id, moduleId, { complete: true });
+      setCompletedModules((previous) => [...new Set([...previous, moduleId])]);
+    } catch {
+      setProgressError(true);
+    } finally {
+      setSavingCompletion(false);
+    }
   };
 
   const getModulePreview = (module) => {
@@ -245,7 +235,11 @@ const CoursePlayer = () => {
             {language === 'fr' ? 'Cours non trouvé' : 'الدورة غير موجودة'}
           </h2>
 
-          <p className="text-red-500 mb-6">{error}</p>
+          <p className="text-red-500 mb-6">{({
+            'not-found': isRTL ? 'الدورة غير موجودة.' : 'Cours non trouvé.',
+            inactive: isRTL ? 'الدورة غير نشطة.' : 'Cours non actif.',
+            load: isRTL ? 'خطأ أثناء تحميل الدورة.' : 'Erreur lors du chargement du cours.',
+          })[error]}</p>
 
           <div className="space-y-3">
             <NavLink
@@ -282,8 +276,14 @@ const CoursePlayer = () => {
     );
   }
 
+  const published = course.editorialStatus === undefined || course.editorialStatus === 'published';
+  const sourceReference = published && typeof course.sourceReference === 'string' ? course.sourceReference.trim() : '';
+  const verifiedOn = published && typeof course.verifiedOn === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(course.verifiedOn)
+    ? formatDate(`${course.verifiedOn}T00:00:00`)
+    : '';
+
   return (
-    <div className={`page-container ${isRTL ? 'rtl' : 'ltr'}`}>
+    <div className={`page-container ${isRTL ? 'rtl' : 'ltr'}`} dir={isRTL ? 'rtl' : 'ltr'} lang={language}>
       <nav className="mb-6">
         <div className="flex items-center space-x-2 text-sm text-gray-600">
           <NavLink to="/courses" className="hover:text-blue-600">
@@ -322,7 +322,7 @@ const CoursePlayer = () => {
             </p>
           </div>
 
-          <div className="text-right">
+          <div className="text-end">
             <div className="text-2xl font-bold mb-1">{modules.length}</div>
             <div className="text-blue-200 text-sm">
               {language === 'fr'
@@ -348,7 +348,17 @@ const CoursePlayer = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         <div className="lg:col-span-2">
-          {course.pdfUrl && (
+          {progressError && (
+            <p className="mb-4 text-sm text-red-700" role="status">
+              {isRTL ? 'تعذّرت مزامنة تقدّمك. أعد المحاولة.' : 'Impossible de synchroniser votre progression. Réessayez.'}
+            </p>
+          )}
+          {course.pdfUnavailable && (
+            <p className="mb-4 text-sm text-red-700" role="status">
+              {isRTL ? 'تعذّر تحميل وثيقة الدورة.' : 'Le document du cours est temporairement indisponible.'}
+            </p>
+          )}
+          {course.resolvedPdfUrl && (
             <div className="bg-white rounded-lg shadow-md mb-6">
               <div className="p-4 border-b border-gray-200">
                 <h3 className="text-lg font-semibold flex items-center">
@@ -372,14 +382,14 @@ const CoursePlayer = () => {
 
               <div className="p-4">
                 <iframe
-                  src={course.pdfUrl}
+                  src={course.resolvedPdfUrl}
                   className="w-full h-96 border-0 rounded"
                   title={getLocalizedText(course.title)}
                 />
 
                 <div className="flex items-center justify-between mt-4">
                   <a
-                    href={course.pdfUrl}
+                    href={course.resolvedPdfUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center text-blue-600 hover:text-blue-800 text-sm font-medium"
@@ -390,7 +400,7 @@ const CoursePlayer = () => {
                   </a>
 
                   <a
-                    href={course.pdfUrl}
+                    href={course.resolvedPdfUrl}
                     download
                     className="inline-flex items-center bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors duration-200"
                   >
@@ -417,9 +427,10 @@ const CoursePlayer = () => {
 
                 <button
                   type="button"
-                  onClick={() => handleModuleComplete(selectedModule)}
+                  onClick={() => handleModuleComplete(currentModule.id)}
+                  disabled={savingCompletion || completed.has(currentModule.id) || (currentModule.courseDocument && course.pdfUnavailable)}
                   className={`text-sm font-medium flex items-center ${
-                    completedModules.includes(selectedModule)
+                    completed.has(currentModule.id)
                       ? 'text-green-700'
                       : 'text-green-600 hover:text-green-800'
                   }`}
@@ -438,7 +449,7 @@ const CoursePlayer = () => {
                       d="M5 13l4 4L19 7"
                     />
                   </svg>
-                  {completedModules.includes(selectedModule)
+                  {completed.has(currentModule.id)
                     ? language === 'fr'
                       ? 'Terminé'
                       : 'مكتمل'
@@ -478,14 +489,14 @@ const CoursePlayer = () => {
                 </div>
               )}
 
-              <div className="prose max-w-none">
+              {!currentModule.courseDocument && <div className="prose max-w-none">
                 <p className="text-gray-700 leading-relaxed whitespace-pre-line">
                   {currentModule.content ||
                     (language === 'fr'
                       ? 'Aucun contenu disponible pour ce module.'
                       : 'لا يوجد محتوى متاح لهذه الوحدة.')}
                 </p>
-              </div>
+              </div>}
             </div>
           ) : (
             <div className="bg-white rounded-lg shadow-md p-6 text-center text-gray-500">
@@ -509,12 +520,13 @@ const CoursePlayer = () => {
                 <div className="space-y-2">
                   {modules.map((module, index) => (
                     <button
-                      key={module.id || index}
+                      key={module.id}
                       type="button"
-                      onClick={() => setSelectedModule(index)}
-                      className={`w-full text-left p-3 rounded-lg transition-colors duration-200 ${
+                      onClick={() => handleModuleSelect(module.id)}
+                      aria-current={selectedModule === index ? 'step' : undefined}
+                      className={`w-full text-start p-3 rounded-lg transition-colors duration-200 ${
                         selectedModule === index
-                          ? 'bg-blue-100 text-blue-800 border-l-4 border-blue-600'
+                          ? 'bg-blue-100 text-blue-800 border-s-4 border-blue-600'
                           : 'hover:bg-gray-50 text-gray-700'
                       }`}
                     >
@@ -528,7 +540,7 @@ const CoursePlayer = () => {
                           </div>
                         </div>
 
-                        {completedModules.includes(index) && (
+                        {completed.has(module.id) && (
                           <svg
                             className="w-4 h-4 text-green-500 flex-shrink-0"
                             fill="currentColor"
@@ -565,9 +577,9 @@ const CoursePlayer = () => {
                 {language === 'fr' ? 'Retour aux cours' : 'العودة إلى الدورات'}
               </NavLink>
 
-              {course.pdfUrl && (
+              {course.resolvedPdfUrl && (
                 <a
-                  href={course.pdfUrl}
+                  href={course.resolvedPdfUrl}
                   download
                   className="block w-full bg-blue-600 hover:bg-blue-700 text-white text-center py-2 px-4 rounded-lg transition-colors duration-200 font-medium"
                 >
@@ -617,6 +629,20 @@ const CoursePlayer = () => {
                   <span className="font-medium">
                     {formatDate(course.createdAt)}
                   </span>
+                </div>
+              )}
+
+              {sourceReference && (
+                <div>
+                  <p className="text-gray-600">{isRTL ? 'المصدر' : 'Source'}</p>
+                  <p className="break-words font-medium">{sourceReference}</p>
+                </div>
+              )}
+
+              {verifiedOn && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-600">{isRTL ? 'تاريخ المراجعة' : 'Vérifié le'}</span>
+                  <time className="font-medium" dateTime={course.verifiedOn}>{verifiedOn}</time>
                 </div>
               )}
 
@@ -684,9 +710,7 @@ const CoursePlayer = () => {
         <div className="mt-8 flex justify-between items-center">
           <button
             type="button"
-            onClick={() =>
-              setSelectedModule((prev) => Math.max(0, prev - 1))
-            }
+            onClick={() => handleModuleSelect(modules[selectedModule - 1].id)}
             disabled={selectedModule === 0}
             className="flex items-center px-4 py-2 text-gray-600 hover:text-gray-800 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors duration-200"
           >
@@ -700,11 +724,7 @@ const CoursePlayer = () => {
 
           <button
             type="button"
-            onClick={() =>
-              setSelectedModule((prev) =>
-                Math.min(modules.length - 1, prev + 1)
-              )
-            }
+            onClick={() => handleModuleSelect(modules[selectedModule + 1].id)}
             disabled={selectedModule === modules.length - 1}
             className="flex items-center px-4 py-2 text-gray-600 hover:text-gray-800 disabled:text-gray-400 disabled:cursor-not-allowed transition-colors duration-200"
           >

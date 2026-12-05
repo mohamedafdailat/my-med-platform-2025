@@ -1,3 +1,5 @@
+import { hasPaidSubscription, subscriptionDeadline } from './subscriptionAccess.js';
+
 export const isSemester = (value) => typeof value === 'string' && /^(?:[1-9]|1[0-2])$/.test(value);
 export const isContentSemester = (value) => value === 'all' || isSemester(value);
 export const hasAdminAccess = (claims) => claims?.role === 'admin' && claims.adminAccessVersion === 1;
@@ -14,19 +16,29 @@ export const getContentAccess = async ({ auth, db, uid }) => {
     error.status = 403;
     throw error;
   }
-  const semester = profile.data()?.semester;
+  const data = profile.data();
+  const semester = data?.semester;
   return {
     uid,
     administrator: hasAdminAccess(account.customClaims),
     unlimitedAccess: account.customClaims?.unlimitedAccess === true,
+    paid: hasPaidSubscription(data),
+    deadline: subscriptionDeadline(data),
     semester: isSemester(semester) ? semester : null,
   };
 };
 
+export const hasCatalogueAccess = (access) => access.administrator || access.unlimitedAccess || access.paid;
+
 export const canReadSemester = (data, access) => access.administrator || access.unlimitedAccess || (
-  isContentSemester(data.semester) && (
+  access.paid && isContentSemester(data.semester) && (
     data.semester === 'all' || data.semester === access.semester
   )
+);
+
+export const canReadCourse = (data, access) => access.administrator || (
+  (data.editorialStatus === undefined || data.editorialStatus === 'published') &&
+  data.status !== 'inactive' && canReadSemester(data, access)
 );
 
 export const canReadPersonalContent = (data, ownerField, access) => access.administrator || (

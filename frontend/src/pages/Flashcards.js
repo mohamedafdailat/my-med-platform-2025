@@ -13,7 +13,7 @@ import { db } from "../firebase";
 import ContentPublication from "../components/ContentPublication";
 import FlashcardGenerator from "./FlashcardGenerator";
 import { getVisibleDocuments } from "../services/contentService";
-import { hasAdminAccess } from "../utils/access";
+import { hasAdminAccess, hasPaidSubscription } from "../utils/access";
 import {
   FLASHCARD_CATEGORIES,
   flashcardSearchText,
@@ -177,7 +177,7 @@ const Flashcards = () => {
     !authLoading &&
     (administrator ||
       unlimited ||
-      (isStudent && user?.subscriptionStatus === "paid"));
+      (isStudent && hasPaidSubscription(user)));
   const accessKey = JSON.stringify([
     uid,
     role,

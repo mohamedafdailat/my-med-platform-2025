@@ -46,6 +46,7 @@ before(async () => {
   unlimited = env.authenticatedContext('audit-unlimited', { email: 'audit-unlimited@example.test', role: 'student', unlimitedAccess: true });
   const { createUserProfilesRouter } = await import('../backend/src/routes/userProfiles.js');
   const { createLearningContentRouter } = await import('../backend/src/routes/learningContent.js');
+  const { createCourseCatalogueRouter } = await import('../backend/src/routes/courseCatalogue.js');
   const api = express(); api.use(express.json());
   const authenticate = async (req, res, next) => {
     try { req.user = await auth.verifyIdToken(req.headers.authorization?.replace('Bearer ', ''), true); next(); }
@@ -53,6 +54,7 @@ before(async () => {
   };
   api.use('/api/users', createUserProfilesRouter({ auth, db, authenticate }));
   api.use('/api/quizzes', createLearningContentRouter({ auth, db, authenticate }));
+  api.use('/api/courses', createCourseCatalogueRouter({ auth, db, authenticate }));
   server = await new Promise(resolve => { const s = api.listen(0, '127.0.0.1', () => resolve(s)); });
   base = `http://127.0.0.1:${server.address().port}/api/users`;
 });
@@ -60,6 +62,9 @@ before(async () => {
 after(async () => {
   if (server) await new Promise(resolve => server.close(resolve));
   if (env) await env.cleanup();
+  if (db) await Promise.all(['audit-student', 'audit-other'].map(uid =>
+    db.collection('users').doc(uid).update({ subscriptionStatus: 'unpaid' })
+  ));
   if (app) await app.delete();
 });
 
@@ -122,6 +127,9 @@ test('students cannot upload, overwrite, or delete course/video files', async ()
 });
 
 test('private flashcards and quizzes cannot be read, listed, edited or deleted by another user', async () => {
+  for (const uid of ['audit-student', 'audit-other']) {
+    await db.collection('users').doc(uid).update({ subscriptionStatus: 'paid' });
+  }
   for (const [name, owner] of [['flashcards', 'ownerId'], ['quizzes', 'creatorId']]) {
     const data = { [owner]: 'audit-student', visibility: 'private', title: 'Private synthetic content' };
     await assertSucceeds(setDoc(doc(student.firestore(), name, 'private-content'), data));
@@ -169,12 +177,11 @@ test('new accounts without a role claim can create and read only their own priva
 });
 
 test('institutional content is scoped to the selected semester, with explicit general content', async () => {
-  const allSemesters = [...Array.from({ length: 12 }, (_, index) => String(index + 1)), 'all'];
   for (const name of ['courses', 'videos', 'qcms']) {
     for (const semester of ['1', '2', 'all', 'unknown']) {
-      await assertSucceeds(setDoc(doc(manager.firestore(), name, 'level-' + semester), { title: 'Synthetic shared content', semester }));
+      await db.collection(name).doc('level-' + semester).set({ title: 'Synthetic shared content', semester });
     }
-    await assertSucceeds(setDoc(doc(manager.firestore(), name, 'missing-level'), { title: 'Unclassified content' }));
+    await db.collection(name).doc('missing-level').set({ title: 'Unclassified content' });
     await assertSucceeds(getDoc(doc(student.firestore(), name, 'level-1')));
     await assertFails(getDoc(doc(student.firestore(), name, 'level-2')));
     await assertSucceeds(getDoc(doc(other.firestore(), name, 'level-2')));
@@ -185,8 +192,13 @@ test('institutional content is scoped to the selected semester, with explicit ge
     await assertSucceeds(getDoc(doc(unlimited.firestore(), name, 'level-2')));
     await assertSucceeds(getDoc(doc(manager.firestore(), name, 'missing-level')));
     await assertFails(getDocs(collection(student.firestore(), name)));
-    await assertSucceeds(getDocs(query(collection(student.firestore(), name), where('semester', 'in', ['1', 'all']))));
-    await assertSucceeds(getDocs(collection(unlimited.firestore(), name)));
+    if (name === 'courses') {
+      await assertFails(getDocs(query(collection(student.firestore(), name), where('semester', 'in', ['1', 'all']))));
+      await assertFails(getDocs(collection(unlimited.firestore(), name)));
+    } else {
+      await assertSucceeds(getDocs(query(collection(student.firestore(), name), where('semester', 'in', ['1', 'all']))));
+      await assertSucceeds(getDocs(collection(unlimited.firestore(), name)));
+    }
     await assertSucceeds(getDocs(collection(manager.firestore(), name)));
     await assertFails(setDoc(doc(student.firestore(), name, 'student-published'), { semester: '1' }));
   }
@@ -213,11 +225,11 @@ test('ownership never bypasses semester for shared content and unlimited never b
   }
 });
 
-test('unselected students can see general shared content but cannot invent a level', async () => {
-  const newcomer = env.authenticatedContext('missing-profile', { role: 'student', semester: '2' });
+test('a subscriber without a selected semester can read general content only', async () => {
+  await db.collection('users').doc('no-selected-semester').set({ subscriptionStatus: 'paid' });
+  const newcomer = env.authenticatedContext('no-selected-semester', { role: 'student', semester: '2' });
   await assertSucceeds(getDoc(doc(newcomer.firestore(), 'courses/level-all')));
   await assertFails(getDoc(doc(newcomer.firestore(), 'courses/level-2')));
-  await assertSucceeds(getDocs(query(collection(newcomer.firestore(), 'courses'), where('semester', '==', 'all'))));
 });
 
 test('quiz API enforces ownership and stores each result separately from shared content', async () => {
@@ -286,6 +298,54 @@ test('quiz API enforces semesters for list and attempts, preserving private owne
 const request = (uid, route = '', method = 'GET', data) => fetch(base + route, {
   method, headers: { ...(uid ? { Authorization: 'Bearer ' + tokens[uid] } : {}), 'Content-Type': 'application/json' },
   ...(data ? { body: JSON.stringify(data) } : {}),
+});
+
+test('only active subscribers see published courses through rules and paginated API', async () => {
+  const catalogue = base.replace('/users', '/courses');
+  const headers = { Authorization: 'Bearer ' + tokens['audit-student'] };
+  const adminCourse = doc(manager.firestore(), 'courses', 'editorial-course');
+  const studentCourse = doc(student.firestore(), 'courses', 'editorial-course');
+  const fixture = { title: { fr: 'Tutoriel édition' }, semester: '1' };
+  await assertFails(setDoc(adminCourse, { ...fixture, editorialStatus: 'published' }));
+  await assertSucceeds(setDoc(adminCourse, { ...fixture, editorialStatus: 'draft' }));
+  await assertFails(getDoc(studentCourse));
+  await assertFails(updateDoc(adminCourse, { editorialStatus: 'published', sourceReference: 'Source fictive', verifiedOn: '2025-01-01' }));
+  await assertSucceeds(updateDoc(adminCourse, { editorialStatus: 'in_review' }));
+  await assertFails(getDoc(studentCourse));
+  await assertFails(updateDoc(adminCourse, { editorialStatus: 'published' }));
+  await assertSucceeds(updateDoc(adminCourse, { editorialStatus: 'published', sourceReference: 'Source fictive', verifiedOn: '2025-01-01' }));
+  await assertFails(updateDoc(adminCourse, { sourceReference: '' }));
+  await assertFails(updateDoc(adminCourse, { editorialStatus: deleteField() }));
+  await assertSucceeds(getDoc(studentCourse));
+  await assertFails(getDoc(doc(other.firestore(), 'courses', 'editorial-course')));
+  const first = await fetch(catalogue + '?limit=1', { headers });
+  assert.equal(first.status, 200);
+  const page = await first.json();
+  assert.equal(page.courses.length, 1);
+  assert.ok(page.nextCursor);
+  const second = await (await fetch(catalogue + '?limit=1&cursor=' + encodeURIComponent(page.nextCursor), { headers })).json();
+  assert.notEqual(page.courses[0].id, second.courses[0].id);
+  const results = await (await fetch(catalogue + '?limit=3&search=édition', { headers })).json();
+  assert.deepEqual(results.courses.map(course => course.id), ['editorial-course']);
+  const studentDoc = db.collection('users').doc('audit-student');
+  try {
+    await studentDoc.update({ subscriptionStatus: 'unpaid' });
+    await assertFails(getDoc(studentCourse));
+    assert.equal((await fetch(catalogue, { headers })).status, 403);
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const adminGrant = { subscriptionStatus: 'active', subscription: { type: 'student_plus', validThrough: tomorrow } };
+    assert.equal((await request('audit-admin', '/audit-student', 'PATCH', { subscriptionStatus: 'paid' })).status, 400);
+    assert.equal((await request('audit-admin', '/audit-student', 'PATCH', adminGrant)).status, 200);
+    assert.equal((await db.collection('admin/subscriptionChanges/events').get()).size, 1);
+    await assertSucceeds(getDoc(studentCourse));
+    await studentDoc.update({ subscriptionStatus: null });
+    await assertSucceeds(getDoc(studentCourse));
+    await studentDoc.update({ 'subscription.validUntil': admin.firestore.Timestamp.fromMillis(Date.now() - 60000) });
+    await assertFails(getDoc(studentCourse));
+    assert.equal((await fetch(catalogue, { headers })).status, 403);
+  } finally {
+    await studentDoc.update({ subscriptionStatus: 'paid', subscription: admin.firestore.FieldValue.delete() });
+  }
 });
 test('API rejects anonymous and non-admin list access', async () => {
   assert.equal((await request(null)).status, 401);
@@ -361,6 +421,41 @@ test('stale admin tokens cannot retain admin access after demotion', async () =>
   await auth.setCustomUserClaims('audit-admin', { role: 'student' });
   assert.equal((await request('audit-admin')).status, 403);
   await auth.setCustomUserClaims('audit-admin', { role: 'admin', adminAccessVersion: 1 });
+});
+
+test('only the owner can resume or record progress in an accessible course', async () => {
+  const { arrayUnion, limit, orderBy, serverTimestamp } = require('firebase/firestore');
+  const courseId = 'progress-course-s1';
+  const draftId = 'progress-course-draft';
+  await Promise.all([
+    db.collection('courses').doc(courseId).set({ semester: '1', editorialStatus: 'published' }),
+    db.collection('courses').doc(draftId).set({ semester: '1', editorialStatus: 'draft' }),
+    db.collection('users').doc('audit-progress-student').set({ semester: '1', subscriptionStatus: 'paid' }),
+    db.collection('users').doc('audit-progress-unpaid').set({ semester: '1', subscriptionStatus: 'unpaid' }),
+  ]);
+  const owner = env.authenticatedContext('audit-progress-student', { role: 'student' }).firestore();
+  const unpaid = env.authenticatedContext('audit-progress-unpaid', { role: 'student' }).firestore();
+  const ownerPath = 'userProgress/audit-progress-student/courses';
+  const ownerProgress = doc(owner, ownerPath, courseId);
+  const save = (target, moduleId, ...completedIds) => setDoc(target, {
+    lastModuleId: moduleId, completedModuleIds: arrayUnion(...completedIds), updatedAt: serverTimestamp(),
+  }, { merge: true });
+
+  await assertSucceeds(save(ownerProgress, 'module-one'));
+  await assertSucceeds(save(ownerProgress, 'module-one', 'module-one'));
+  await assertSucceeds(save(ownerProgress, 'module-two', 'module-two'));
+  const data = (await assertSucceeds(getDoc(ownerProgress))).data();
+  assert.equal(data.lastModuleId, 'module-two');
+  assert.deepEqual(data.completedModuleIds, ['module-one', 'module-two']);
+  assert.equal((await assertSucceeds(getDocs(query(collection(owner, ownerPath), orderBy('updatedAt', 'desc'), limit(20))))).size, 1);
+
+  await assertFails(getDoc(doc(other.firestore(), ownerPath, courseId)));
+  await assertFails(getDoc(doc(manager.firestore(), ownerPath, courseId)));
+  await assertFails(save(doc(other.firestore(), ownerPath, courseId), 'module-three'));
+  await assertFails(save(doc(owner, ownerPath, draftId), 'module-one'));
+  await assertFails(save(doc(unpaid, 'userProgress/audit-progress-unpaid/courses', courseId), 'module-one'));
+  await assertFails(save(ownerProgress, 'module-three', 'another-module'));
+  await assertFails(updateDoc(ownerProgress, { completedModuleIds: [], updatedAt: serverTimestamp() }));
 });
 
 test('deleted-account tokens and pre-migration admin tokens cannot retain direct access', async () => {

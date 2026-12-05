@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
+import { hasAdminAccess, hasPaidSubscription } from '../utils/access';
 import {
   Menu,
   X,
@@ -39,7 +40,7 @@ const Header = () => {
 
   const isAdmin = useCallback((currentUser) => {
     return (
-      currentUser?.customClaims?.role === 'admin'
+      hasAdminAccess(currentUser?.customClaims)
     );
   }, []);
 
@@ -51,7 +52,7 @@ const Header = () => {
       user?.customClaims?.role === 'student' ||
       (!user?.role && !user?.customClaims?.role);
 
-    return user.customClaims?.unlimitedAccess === true || (isStudent && user.subscriptionStatus === 'paid');
+    return user.customClaims?.unlimitedAccess === true || (isStudent && hasPaidSubscription(user));
   }, [authLoading, user]);
 
   const navigationItems = useMemo(
