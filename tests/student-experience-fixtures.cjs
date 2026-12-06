@@ -59,8 +59,8 @@ const password = 'LocalOnly-123456!';
       title, description: { fr: 'Un cours de démonstration pour préparer votre prochaine séance.', ar: 'درس تجريبي للتحضير لجلسة المراجعة القادمة.' },
       category, semester, status: 'active', createdAt: ago(1), uploadedAt: ago(1), pdfStoragePath: 'courses/pdfs/experience-demo.pdf',
       ...(id === 'experience-anatomy' ? { editorialStatus: 'published', sourceReference: 'Manuel pédagogique de démonstration', verifiedOn: '2026-10-12', modules: [
-        { title: { fr: 'Introduction au cours', ar: 'مقدمة الدرس' }, content: { fr: 'Contenu historique.', ar: 'محتوى الدرس.' } },
-        { id: 'anatomy-practice', title: { fr: 'Application pratique', ar: 'التطبيق العملي' }, content: { fr: 'Exercice de démonstration.', ar: 'تمرين تجريبي.' } },
+        { title: { fr: 'Introduction au cours', ar: 'مقدمة الدرس' }, content: { fr: 'Contenu historique.', ar: 'محتوى الدرس.' }, videoId: 'experience-cardio', quizId: 'experience-cardio-quiz' },
+        { id: 'anatomy-practice', title: { fr: 'Application pratique', ar: 'التطبيق العملي' }, content: { fr: 'Exercice de démonstration.', ar: 'تمرين تجريبي.' }, videoId: 'experience-s2-hidden', qcmId: 'experience-module-qcm', flashcardId: 'experience-module-deck' },
       ] } : {}),
     }));
     [
@@ -71,6 +71,14 @@ const password = 'LocalOnly-123456!';
       category, semester, status: 'active', createdAt: ago(1), visibility: 'shared', creatorId: 'audit-admin',
       questions: [{ id: 'q1', type: 'true_false', question: { fr: 'Cette question est un exemple de démonstration.', ar: 'هذا السؤال مثال تجريبي.' }, correctAnswer: true }],
     }));
+    batch.set(db.collection('qcms').doc('experience-module-qcm'), {
+      title: 'QCM lié au module', status: 'active', semester: '1', videoId: 'experience-cardio',
+      questions: [{ id: 'q1', question: 'Question fictive ?', options: ['A', 'B'], correctAnswer: 0 }],
+    });
+    batch.set(db.collection('flashcards').doc('experience-module-deck'), {
+      title: 'Fiches liées au module', status: 'active', semester: '1', ownerId: 'audit-admin', visibility: 'shared',
+      cards: [{ id: 'card-1', question: 'Question de démonstration', answer: 'Réponse de démonstration' }],
+    });
     [0, 1, 1, 2, 4, 6, 9, 12, 17, 22, 28].forEach((days, index) => batch.set(db.collection('quiz_attempts').doc(`experience-attempt-${index}`), {
       userId: 'audit-student', quizId: index % 2 ? 'experience-cardio-quiz' : 'experience-basics-quiz',
       score: [80, 100, 70, 90, 85][index % 5], completedAt: ago(days), timeSpent: 120 + index * 10,

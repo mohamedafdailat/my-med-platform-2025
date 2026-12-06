@@ -5,6 +5,7 @@ import { db } from '../firebase/config';
 import { useAuth } from '../contexts/AuthContext';
 import { getVisibleDocuments } from '../services/contentService';
 import { getCourseProgress, saveCourseProgress } from '../services/courseProgressService';
+import { getModuleResources } from '../services/moduleResources';
 import { resolveMediaUrl, isProtectedMedia } from '../services/mediaService';
 import { hasAdminAccess } from '../utils/access';
 import { getCourseModules, summarizeCourseProgress } from '../utils/courseProgress';
@@ -12,6 +13,11 @@ import {
   doc,
   getDoc,
 } from 'firebase/firestore';
+
+const RESOURCE_LABELS = {
+  fr: { heading: 'Ressources du module', video: 'Vidéo', quiz: 'Quiz', qcm: 'QCM', flashcard: 'Fiches de révision' },
+  ar: { heading: 'موارد الوحدة', video: 'فيديو', quiz: 'اختبار', qcm: 'اختبار متعدد الخيارات', flashcard: 'بطاقات المراجعة' },
+};
 
 const CoursePlayer = () => {
   const { id } = useParams();
@@ -29,6 +35,7 @@ const CourseView = ({ id, user }) => {
   const [completedModules, setCompletedModules] = useState([]);
   const [progressError, setProgressError] = useState(false);
   const [savingCompletion, setSavingCompletion] = useState(false);
+  const [linkedResources, setLinkedResources] = useState({ key: '', items: [] });
 
   const isRTL = language === 'ar';
 
@@ -154,6 +161,10 @@ const CourseView = ({ id, user }) => {
     const videoUrl = module.videoUrl || module.youtubeUrl || null;
     return {
       id: module.id,
+      videoId: module.videoId,
+      quizId: module.quizId,
+      qcmId: module.qcmId,
+      flashcardId: module.flashcardId,
       title: getLocalizedText(module.title, isRTL ? `الوحدة ${index + 1}` : `Module ${index + 1}`),
       content: getLocalizedText(module.content),
       courseDocument: module.courseDocument,
@@ -164,6 +175,19 @@ const CourseView = ({ id, user }) => {
   const selectedModule = Math.max(0, modules.findIndex((module) => module.id === selectedModuleId));
   const currentModule = modules[selectedModule];
   const { completed, percent: progress } = summarizeCourseProgress(modules, { completedModuleIds: completedModules });
+  const { videoId, quizId, qcmId, flashcardId } = currentModule || {};
+  const resourcesKey = JSON.stringify([uid, semester, role, adminAccessVersion, unlimitedAccess, currentModule?.id, videoId, quizId, qcmId, flashcardId]);
+  const availableResources = linkedResources.key === resourcesKey ? linkedResources.items : [];
+  const resourceLabels = RESOURCE_LABELS[isRTL ? 'ar' : 'fr'];
+
+  useEffect(() => {
+    if (!uid || !(videoId || quizId || qcmId || flashcardId)) return undefined;
+    let active = true;
+    getModuleResources({ videoId, quizId, qcmId, flashcardId }).then((items) => {
+      if (active) setLinkedResources({ key: resourcesKey, items });
+    });
+    return () => { active = false; };
+  }, [resourcesKey, uid, videoId, quizId, qcmId, flashcardId]);
 
   const handleModuleSelect = async (moduleId) => {
     setSelectedModuleId(moduleId);
@@ -497,6 +521,22 @@ const CourseView = ({ id, user }) => {
                       : 'لا يوجد محتوى متاح لهذه الوحدة.')}
                 </p>
               </div>}
+
+              {!!availableResources.length && (
+                <section className="mt-6 border-t border-gray-200 pt-4" aria-labelledby="course-module-resources">
+                  <h4 id="course-module-resources" className="font-semibold text-gray-900">{resourceLabels.heading}</h4>
+                  <ul className="mt-2 space-y-2">
+                    {availableResources.map(({ kind, title, to }) => (
+                      <li key={kind}>
+                        <NavLink to={to} className="inline-flex flex-wrap gap-2 font-medium text-blue-700 underline-offset-2 hover:underline">
+                          <span>{resourceLabels[kind]}</span>
+                          {getLocalizedText(title) && <span className="text-gray-700">{getLocalizedText(title)}</span>}
+                        </NavLink>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
             </div>
           ) : (
             <div className="bg-white rounded-lg shadow-md p-6 text-center text-gray-500">

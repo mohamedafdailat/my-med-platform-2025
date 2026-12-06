@@ -10,7 +10,7 @@ import {
 import "@testing-library/jest-dom";
 import { MemoryRouter } from "react-router-dom";
 import { getVisibleDocuments } from "../services/contentService";
-import { deleteDoc } from "firebase/firestore";
+import { deleteDoc, getDocFromServer } from "firebase/firestore";
 import Flashcards from "./Flashcards";
 
 let mockUser;
@@ -25,6 +25,7 @@ jest.mock("../firebase", () => ({ db: {} }));
 jest.mock("firebase/firestore", () => ({
   doc: jest.fn(),
   deleteDoc: jest.fn(),
+  getDocFromServer: jest.fn(),
 }));
 jest.mock("../services/contentService", () => ({
   getVisibleDocuments: jest.fn(),
@@ -51,9 +52,10 @@ const snapshot = (id, overrides = {}) => ({
     ...overrides,
   }),
 });
-const app = () => (
+const app = (path = "/flashcards") => (
   <MemoryRouter
     future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+    initialEntries={[path]}
   >
     <Flashcards />
   </MemoryRouter>
@@ -207,4 +209,14 @@ test("leaving and restarting a session cancels queued auto advancement", async (
     screen.getByRole("heading", { name: "Première question" }),
   ).toBeInTheDocument();
   expect(screen.getByRole("progressbar")).toHaveAttribute("value", "0");
+});
+
+test("a linked deck starts from a server-checked document and returns to the library", async () => {
+  getDocFromServer.mockResolvedValue({ ...snapshot("linked", { visibility: "shared" }), exists: () => true });
+  render(app("/flashcards?deck=linked"));
+  expect(await screen.findByRole("heading", { name: "Première question" })).toBeInTheDocument();
+  expect(getDocFromServer).toHaveBeenCalledTimes(1);
+  expect(getVisibleDocuments).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Retour aux decks" }));
+  expect(await screen.findByRole("heading", { name: "Médecine du cœur" })).toBeInTheDocument();
 });

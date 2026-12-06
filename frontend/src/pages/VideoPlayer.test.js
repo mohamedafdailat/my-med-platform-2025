@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { getDoc } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer } from 'firebase/firestore';
 import { getVisibleDocuments } from '../services/contentService';
 import { resolveMediaUrl } from '../services/mediaService';
 import VideoPlayer from './VideoPlayer';
@@ -11,13 +11,13 @@ const mockUser = { uid: 'student', semester: '1', customClaims: { role: 'student
 jest.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock('../contexts/LanguageContext', () => ({ useLanguage: () => ({ language: 'fr' }) }));
 jest.mock('../firebase', () => ({ db: {} }));
-jest.mock('firebase/firestore', () => ({ doc: jest.fn(), getDoc: jest.fn() }));
+jest.mock('firebase/firestore', () => ({ doc: jest.fn(), getDoc: jest.fn(), getDocFromServer: jest.fn() }));
 jest.mock('../services/contentService', () => ({ getVisibleDocuments: jest.fn() }));
 jest.mock('../services/mediaService', () => ({ resolveMediaUrl: jest.fn() }));
 jest.mock('./FlashcardGenerator', () => () => null);
 jest.mock('./QCMPlayer', () => () => null);
 
-const mount = () => render(<MemoryRouter initialEntries={['/videos/lecture']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Routes><Route path="/videos/:id" element={<VideoPlayer />} /></Routes></MemoryRouter>);
+const mount = (path = '/videos/lecture') => render(<MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Routes><Route path="/videos/:id" element={<VideoPlayer />} /></Routes></MemoryRouter>);
 beforeEach(() => {
   jest.clearAllMocks();
   getDoc.mockResolvedValue({ id: 'lecture', exists: () => true, data: () => ({ title: 'Anatomie du cœur', youtubeId: 'dQw4w9WgXcQ' }) });
@@ -64,4 +64,19 @@ test('retry renews protected playback URL and keeps the playback position', asyn
   fireEvent.loadedMetadata(player);
   expect(player.currentTime).toBe(125);
   expect(resolveMediaUrl).toHaveBeenCalledTimes(2);
+});
+
+test('a QCM link opens the requested questionnaire on the hosting video', async () => {
+  doc.mockImplementation((_db, collection, id) => ({ collection, id }));
+  getDocFromServer.mockImplementation(async ({ collection, id }) => ({
+    id,
+    exists: () => true,
+    data: () => collection === 'qcms'
+      ? { title: 'QCM lié au cours', videoId: 'lecture', questions: [] }
+      : { title: 'Anatomie du cœur' },
+  }));
+  mount('/videos/lecture?qcm=linked');
+  expect(await screen.findByRole('heading', { name: 'QCM lié au cours' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'QCM (1)' })).toHaveAttribute('aria-pressed', 'true');
+  expect(getVisibleDocuments).not.toHaveBeenCalled();
 });

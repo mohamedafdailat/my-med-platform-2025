@@ -3,6 +3,8 @@
 import SemesterSelect, { validContentSemester } from '../components/SemesterSelect';
 import ContentSemesterEditor from '../components/ContentSemesterEditor';
 import CourseEditorialEditor from '../components/CourseEditorialEditor';
+import CourseModuleResourcesEditor, { useCourseModuleResourceCatalog } from '../components/CourseModuleResourcesEditor';
+import { getCourseModules } from '../utils/courseProgress';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -58,6 +60,7 @@ const AdminCourses = () => {
   const [saving, setSaving] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [message, setMessage] = useState({ type: '', text: '' });
+  const resourceCatalog = useCourseModuleResourceCatalog();
 
   const t = useMemo(
     () =>
@@ -830,7 +833,7 @@ const AdminCourses = () => {
 
                         <span className="inline-flex items-center gap-1">
                           <BookOpen className="h-4 w-4" />
-                          {course.modules?.length || 0} {t.modules}
+                          {getCourseModules(course).length} {t.modules}
                         </span>
                       </div>
 
@@ -841,6 +844,9 @@ const AdminCourses = () => {
                         onUpdated={fields => updateCourseListItem(course.id, fields)}
                       />
                       <CourseEditorialEditor course={course} language={language} onUpdated={updateCourseListItem} />
+                      <CourseModuleResourcesEditor
+                        course={course} catalog={resourceCatalog} language={language} onUpdated={updateCourseListItem}
+                      />
                       {(course.pdfUrl || course.pdfStoragePath) && (
                         <div className="mt-4">
                           <a

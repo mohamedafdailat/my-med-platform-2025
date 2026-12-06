@@ -1,14 +1,17 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useParams, NavLink, useNavigate } from 'react-router-dom';
+import { useParams, NavLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../firebase';
 import {
   doc,
   getDoc,
+  getDocFromServer,
 } from 'firebase/firestore';
 import { resolveMediaUrl } from '../services/mediaService';
 import { useAuth } from '../contexts/AuthContext';
 import { getVisibleDocuments } from '../services/contentService';
+import { readModuleResource } from '../services/moduleResources';
+import { isAvailableModuleResource } from '../utils/courseModuleResources';
 import { getYouTubeId } from '../utils/videos';
 import FlashcardGenerator from './FlashcardGenerator';
 import QCMPlayer from './QCMPlayer.js';
@@ -39,6 +42,8 @@ const VideoPlayer = () => {
   const { language } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const focusedQcmId = searchParams.get('qcm');
 
   const [video, setVideo] = useState(null);
   const [flashcards, setFlashcards] = useState([]);
@@ -50,7 +55,7 @@ const VideoPlayer = () => {
   const playbackPosition = useRef(0);
 
   const [videoError, setVideoError] = useState(false);
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useState(focusedQcmId ? 'qcm' : 'overview');
 
   const [currentFlashcard, setCurrentFlashcard] = useState(0);
   const [showAnswer, setShowAnswer] = useState(false);
@@ -211,7 +216,7 @@ const VideoPlayer = () => {
 
     try {
       const videoDoc = doc(db, 'videos', id);
-      const docSnap = await getDoc(videoDoc);
+      const docSnap = await (focusedQcmId ? getDocFromServer(videoDoc) : getDoc(videoDoc));
       if (version !== requestVersion.current) return;
 
       if (!docSnap.exists()) {
@@ -220,16 +225,19 @@ const VideoPlayer = () => {
       }
 
       const data = docSnap.data();
-      if (data.status === 'inactive') {
+      if (data.status === 'inactive' || (focusedQcmId && !isAvailableModuleResource(data))) {
         setError(t('videoNotFound'));
         return;
       }
 
       const sourceYoutubeId = getYouTubeId(data.youtubeId);
-      const rawVideoUrl = await resolveMediaUrl('videos', id, data.videoUrl || data.youtubeLink || data.url || (sourceYoutubeId ? `https://www.youtube.com/watch?v=${sourceYoutubeId}` : ''), data.storagePath || data.filePath);
+      const rawVideoUrl = await resolveMediaUrl('videos', id, data.videoUrl || data.youtubeLink || data.url || (sourceYoutubeId ? `https://www.youtube.com/watch?v=${sourceYoutubeId}` : ''), data.storagePath || data.filePath).catch((error) => {
+        if (focusedQcmId) return '';
+        throw error;
+      });
       if (version !== requestVersion.current) return;
 
-      if (!rawVideoUrl) {
+      if (!rawVideoUrl && !focusedQcmId) {
         setError(t('noVideoLink'));
         return;
       }
@@ -264,8 +272,8 @@ const VideoPlayer = () => {
 
       // A missing optional resource or index must not prevent video playback.
       const related = await Promise.allSettled([
-        getVisibleDocuments('flashcards', user),
-        getVisibleDocuments('qcms', user),
+        focusedQcmId ? Promise.resolve([]) : getVisibleDocuments('flashcards', user),
+        focusedQcmId ? readModuleResource('qcms', focusedQcmId).then((document) => document ? [document] : []) : getVisibleDocuments('qcms', user),
       ]);
       if (version !== requestVersion.current) return;
       setRelatedError(related.some(result => result.status === 'rejected'));
@@ -299,8 +307,8 @@ const VideoPlayer = () => {
         const qcm = qcmDoc.data();
 
         return {
-          id: qcmDoc.id,
           ...qcm,
+          id: qcmDoc.id,
           questions: Array.isArray(qcm.questions) ? qcm.questions : [],
           timeLimit: qcm.timeLimit || 10,
           passingScore: qcm.passingScore || 70,
@@ -314,7 +322,7 @@ const VideoPlayer = () => {
     } finally {
       if (version === requestVersion.current) setLoading(false);
     }
-  }, [id, t, language, user]);
+  }, [id, t, language, user, focusedQcmId]);
 
   const cancelVideoRequest = useCallback(() => { ++requestVersion.current; }, []);
 
@@ -323,6 +331,12 @@ const VideoPlayer = () => {
     fetchVideoData();
     return cancelVideoRequest;
   }, [fetchVideoData, cancelVideoRequest]);
+
+  useEffect(() => {
+    setSelectedQCM(null);
+    setShowQCMPlayer(false);
+    if (focusedQcmId) setActiveTab('qcm');
+  }, [id, focusedQcmId, user?.uid]);
 
   const handleVideoError = useCallback(() => {
     setVideoError(true);
@@ -1055,7 +1069,15 @@ const VideoPlayer = () => {
                 <button
                   type="button"
                   key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    if (focusedQcmId && tab.id !== 'qcm') {
+                      const remaining = new URLSearchParams(searchParams);
+                      remaining.delete('qcm');
+                      setSearchParams(remaining, { replace: true });
+                    }
+                  }}
+                  aria-pressed={activeTab === tab.id}
                   className={`${
                     activeTab === tab.id
                       ? 'border-blue-500 text-blue-600'

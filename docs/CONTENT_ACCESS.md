@@ -38,7 +38,7 @@ L’accès à la bibliothèque exige un abonnement actif côté interface, API e
 
 Les nouveaux cours sont des brouillons. Ils passent par une vérification avant publication avec une source et une date. Les cours historiques sans statut éditorial restent publiés. Le catalogue des cours utilise l’API paginée, et Firestore protège également la lecture directe et la progression.
 
-La progression est privée par étudiant et par cours. Elle enregistre les modules terminés et le dernier module consulté. Le tableau de bord propose de reprendre les cours encore accessibles.
+La progression est privée par étudiant et par cours. Elle enregistre les modules terminés et le dernier module consulté. Le tableau de bord propose de reprendre les cours encore accessibles. L’éditeur d’un cours peut associer à chaque module des vidéos, quiz, QCM et decks de flashcards du bon semestre. Le lecteur vérifie l’accès à chaque ressource avant d’afficher son lien.
 
 ## Limites connues
 

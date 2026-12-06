@@ -5,7 +5,7 @@ import React, {
   useMemo,
   useRef,
 } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { deleteDoc, doc } from "firebase/firestore";
 import { useLanguage } from "../contexts/LanguageContext";
 import { useAuth } from "../contexts/AuthContext";
@@ -13,6 +13,7 @@ import { db } from "../firebase";
 import ContentPublication from "../components/ContentPublication";
 import FlashcardGenerator from "./FlashcardGenerator";
 import { getVisibleDocuments } from "../services/contentService";
+import { readModuleResource } from "../services/moduleResources";
 import { hasAdminAccess, hasPaidSubscription } from "../utils/access";
 import {
   FLASHCARD_CATEGORIES,
@@ -162,6 +163,9 @@ const Flashcards = () => {
   const { language } = useLanguage();
   const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const focusedDeckId = searchParams.get("deck");
+  const lastFocus = useRef(null);
   const isRTL = language === "ar";
   const t = useCallback((key) => flashcardLabel(key, language), [language]);
   const uid = user?.uid;
@@ -199,10 +203,17 @@ const Flashcards = () => {
   });
   const [viewState, setViewState] = useState({ key: null, name: "list" });
   const view =
-    viewState.key === accessKey && hasAccess ? viewState.name : "list";
+    viewState.key === accessKey && viewState.focusedDeckId === focusedDeckId && hasAccess ? viewState.name : "list";
   const setView = useCallback(
-    (name) => setViewState({ key: accessKey, name }),
-    [accessKey],
+    (name) => {
+      setViewState({ key: accessKey, focusedDeckId, name });
+      if (name === "list" && focusedDeckId !== null) {
+        const remaining = new URLSearchParams(searchParams);
+        remaining.delete("deck");
+        setSearchParams(remaining, { replace: true });
+      }
+    },
+    [accessKey, focusedDeckId, searchParams, setSearchParams],
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
@@ -245,7 +256,9 @@ const Flashcards = () => {
         semester,
         customClaims: { role, adminAccessVersion, unlimitedAccess: unlimited },
       };
-      const documents = await getVisibleDocuments("flashcards", accessUser);
+      const documents = focusedDeckId === null
+        ? await getVisibleDocuments("flashcards", accessUser)
+        : [await readModuleResource("flashcards", focusedDeckId, uid)].filter(Boolean);
       if (
         version !== requestVersion.current ||
         activeAccess.current !== accessKey
@@ -253,6 +266,7 @@ const Flashcards = () => {
         return;
       setLibrary({
         key: accessKey,
+        focusedDeckId,
         items: [
           ...new Map(
             documents.map((snapshot) => [
@@ -271,6 +285,7 @@ const Flashcards = () => {
       )
         setLibrary({
           key: accessKey,
+          focusedDeckId,
           items: [],
           loading: false,
           error: "loadError",
@@ -285,6 +300,7 @@ const Flashcards = () => {
     hasAccess,
     accessKey,
     authLoading,
+    focusedDeckId,
   ]);
 
   useEffect(() => {
@@ -433,6 +449,20 @@ const Flashcards = () => {
     },
     [hasAccess, accessKey, cancelAdvance, setView],
   );
+
+  useEffect(() => {
+    if (focusedDeckId === null) {
+      lastFocus.current = null;
+      return;
+    }
+    if (!hasAccess || loading || currentLibrary.focusedDeckId !== focusedDeckId) return;
+    const focusKey = JSON.stringify([accessKey, focusedDeckId]);
+    if (lastFocus.current === focusKey) return;
+    lastFocus.current = focusKey;
+    const deck = allDecks.find((item) => item.id === focusedDeckId);
+    if (deck?.cards.length) beginStudy(deck);
+    else setView("list");
+  }, [accessKey, allDecks, beginStudy, currentLibrary.focusedDeckId, focusedDeckId, hasAccess, loading, setView]);
   const finishStudy = useCallback(() => {
     cancelAdvance();
     setFinishedAt(Date.now());

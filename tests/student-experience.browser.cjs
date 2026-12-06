@@ -57,10 +57,15 @@ execFileSync(process.execPath, [path.join(__dirname, 'student-experience-fixture
     await page.getByRole('heading', { name: 'Introduction au cours', exact: true }).waitFor();
     await page.getByText('Manuel pédagogique de démonstration', { exact: true }).waitFor();
     await page.locator('time[datetime="2026-10-12"]').waitFor();
+    await page.locator('a[href="/videos/experience-cardio"]').first().waitFor();
+    await page.locator('a[href="/quizzes/experience-cardio-quiz"]').first().waitFor();
     await page.getByRole('button', { name: 'Marquer comme terminé', exact: true }).click();
     await page.getByRole('button', { name: 'Terminé', exact: true }).waitFor();
     await page.getByRole('button', { name: /Application pratique/ }).click();
     await page.getByRole('heading', { name: 'Application pratique', exact: true }).waitFor();
+    await page.locator('a[href="/videos/experience-cardio?qcm=experience-module-qcm"]').waitFor();
+    await page.locator('a[href="/flashcards?deck=experience-module-deck"]').waitFor();
+    assert.equal(await page.locator('a[href="/videos/experience-s2-hidden"]').count(), 0);
     await navigate('/dashboard');
     const resumeLink = page.getByRole('link', { name: 'Reprendre mon cours', exact: true });
     await resumeLink.waitFor();
