@@ -34,7 +34,9 @@ export const getVideoSource = (data) => {
   const url = firstNonEmptyText(data.videoUrl, data.youtubeLink, data.url);
   const storagePath = firstNonEmptyText(data.storagePath, data.filePath);
   const youtubeId = getYouTubeId(data.youtubeId) || getYouTubeId(url);
-  const type = youtubeId || data.type === 'youtube' || parseYouTubeUrl(url) ? 'youtube' : 'uploaded';
+  const isYouTubeUrl = Boolean(parseYouTubeUrl(url));
+  const hasHostedSource = Boolean(storagePath || (url && !isYouTubeUrl));
+  const type = youtubeId || (!hasHostedSource && (isYouTubeUrl || data.type === 'youtube')) ? 'youtube' : 'uploaded';
   return { type, youtubeId, url, storagePath };
 };
 
