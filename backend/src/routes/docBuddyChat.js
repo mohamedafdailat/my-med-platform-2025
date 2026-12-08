@@ -2,6 +2,7 @@ const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const MAX_QUESTION_LENGTH = 1000;
 const MAX_HISTORY_LENGTH = 12;
 const MAX_HISTORY_ENTRY_LENGTH = 5000;
+const MAX_COMPLETION_TOKENS = 2400;
 
 const systemMessage = {
   role: 'system',
@@ -9,6 +10,7 @@ const systemMessage = {
     'Tu es DocBuddy, un assistant médical amical et pédagogique pour les étudiants en médecine.',
     "Réponds en français ou en arabe selon la langue de l’utilisateur.",
     'Sois clair, utile, encourageant et prudent. Ne donne jamais de diagnostic médical définitif.',
+    'Commence par l’essentiel. Structure les explications longues avec des titres courts et des listes Markdown. Réserve les tableaux courts aux comparaisons utiles.',
   ].join(' '),
 };
 
@@ -89,7 +91,7 @@ export const createDocBuddyChatHandler = ({
           model: groqModel,
           messages,
           temperature: 0.75,
-          max_tokens: 600,
+          max_completion_tokens: MAX_COMPLETION_TOKENS,
         }),
         signal: controller.signal,
       });
@@ -103,13 +105,19 @@ export const createDocBuddyChatHandler = ({
 
       const result = await upstream.json();
       controller.signal.throwIfAborted();
-      const response = result?.choices?.[0]?.message?.content;
+      const choice = result?.choices?.[0];
+      const response = choice?.message?.content;
       if (!trimmedText(response)) {
         logError('DocBuddy provider returned an empty response.');
         return sendFailure(res, 'UPSTREAM_ERROR');
       }
 
-      return res.json({ response, provider: 'groq', model: groqModel });
+      return res.json({
+        response,
+        provider: 'groq',
+        model: groqModel,
+        ...(choice.finish_reason === 'length' && { truncated: true }),
+      });
     } catch {
       if (res.destroyed) return;
       if (timedOut) return sendFailure(res, 'TIMEOUT');

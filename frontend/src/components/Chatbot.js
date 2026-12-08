@@ -3,6 +3,7 @@ import { Bot, Send, SquarePen, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import api from '../services/api';
+import DocBuddyMarkdown from './DocBuddyMarkdown';
 import '../styles/docbuddy.css';
 
 const copy = {
@@ -24,6 +25,9 @@ const copy = {
     thinking: 'DocBuddy prépare sa réponse…',
     stop: 'Arrêter',
     stopped: 'Réponse interrompue.',
+    truncated: 'Cette réponse a atteint la limite de longueur.',
+    continue: 'Continuer la réponse',
+    continuePrompt: 'Continue ta réponse à partir du dernier point, sans répéter ce qui précède.',
     retry: 'Réessayer',
     edit: 'Modifier la question',
     invalid: 'Cette question n’a pas pu être envoyée. Modifie-la puis réessaie.',
@@ -50,6 +54,9 @@ const copy = {
     thinking: 'يُحضّر DocBuddy إجابته…',
     stop: 'إيقاف',
     stopped: 'تم إيقاف الرد.',
+    truncated: 'بلغت هذه الإجابة الحدّ الأقصى للطول.',
+    continue: 'متابعة الإجابة',
+    continuePrompt: 'أكمل إجابتك من آخر نقطة من دون تكرار ما سبق.',
     retry: 'إعادة المحاولة',
     edit: 'تعديل السؤال',
     invalid: 'تعذّر إرسال هذا السؤال. عدّله ثم أعد المحاولة.',
@@ -80,7 +87,9 @@ function DocBuddy({ language }) {
   const restoreTriggerFocus = useRef(false);
   const composerRef = useRef(null);
   const logRef = useRef(null);
+  const latestAnswerRef = useRef(null);
   const loading = pending?.state === 'loading';
+  const lastTurn = turns[turns.length - 1];
 
   const cancelRequest = useCallback(() => {
     const active = request.current;
@@ -101,8 +110,18 @@ function DocBuddy({ language }) {
 
   useEffect(() => {
     const log = logRef.current;
-    if (log) log.scrollTop = log.scrollHeight;
-  }, [isOpen, turns, pending, language]);
+    if (!log) return;
+
+    const answer = !pending && latestAnswerRef.current;
+    if (answer) {
+      // Bring the start of a long reply into view while keeping short exchanges together.
+      const padding = parseFloat(window.getComputedStyle(log).paddingTop) || 0;
+      const top = answer.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop;
+      log.scrollTop = Math.min(log.scrollHeight - log.clientHeight, Math.max(0, top - padding));
+    } else {
+      log.scrollTop = log.scrollHeight;
+    }
+  }, [isOpen, lastTurn, pending]);
 
   async function ask(question) {
     if (request.current || !question) return;
@@ -112,7 +131,7 @@ function DocBuddy({ language }) {
     setPending({ question, state: 'loading' });
     const conversationHistory = turns.slice(-5).flatMap(turn => [
       { role: 'user', content: turn.question },
-      { role: 'assistant', content: turn.answer.slice(0, 5000) },
+      { role: 'assistant', content: turn.answer.slice(-5000) },
     ]);
 
     try {
@@ -125,7 +144,7 @@ function DocBuddy({ language }) {
       const answer = typeof data?.response === 'string' ? data.response.trim() : '';
       if (!answer) throw new Error('Empty chat response');
       const id = ++nextId.current;
-      setTurns(previous => [...previous, { id, question, answer }]);
+      setTurns(previous => [...previous, { id, question, answer, truncated: data.truncated === true }]);
       setPending(null);
     } catch (error) {
       if (request.current !== controller) return;
@@ -241,7 +260,17 @@ function DocBuddy({ language }) {
             {turns.map(turn => (
               <React.Fragment key={turn.id}>
                 <p className="docbuddy-message docbuddy-question" dir="auto">{turn.question}</p>
-                <p className="docbuddy-message docbuddy-answer" dir="auto">{turn.answer}</p>
+                <div className="docbuddy-message docbuddy-answer docbuddy-markdown" dir="auto" ref={turn === lastTurn ? latestAnswerRef : undefined}>
+                  <DocBuddyMarkdown text={turn.answer} />
+                </div>
+                {turn.truncated && (
+                  <div className="docbuddy-recovery">
+                    <p role="status">{t.truncated}</p>
+                    {turn === lastTurn && !pending && (
+                      <button type="button" className="docbuddy-text-action" onClick={() => ask(t.continuePrompt)}>{t.continue}</button>
+                    )}
+                  </div>
+                )}
               </React.Fragment>
             ))}
             {pending && <p className="docbuddy-message docbuddy-question" dir="auto">{pending.question}</p>}
