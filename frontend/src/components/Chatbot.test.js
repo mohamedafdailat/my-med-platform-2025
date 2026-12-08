@@ -115,6 +115,76 @@ test('a different account cannot see the previous account’s transcript or pend
   expect(screen.queryByText(/premier compte|question privée/i)).not.toBeInTheDocument();
 });
 
+test('assistant Markdown uses real headings, nested lists and tables while the question stays plain', async () => {
+  const markdown = [
+    '### Une fiche de révision',
+    '',
+    '1. **Premier point**',
+    '   - Un sous-point.',
+    '2. Deuxième point.',
+    '',
+    '---',
+    '',
+    '| Phase | Résultat |',
+    '| --- | --- |',
+    '| Révision | Synthèse |',
+  ].join('\n');
+  api.post.mockResolvedValueOnce({ data: { response: markdown } });
+  const { container } = render(<Chatbot />);
+  open();
+  send('### Ma question');
+
+  expect(await screen.findByRole('heading', { name: 'Une fiche de révision', level: 3 })).toBeVisible();
+  expect(screen.getByText('### Ma question')).toBeVisible();
+  expect(screen.getByText('Premier point').tagName).toBe('STRONG');
+  expect(container.querySelector('.docbuddy-answer ol ul')).toHaveTextContent('Un sous-point.');
+  expect(screen.getByRole('separator')).toBeInTheDocument();
+  expect(screen.getByRole('table').closest('.docbuddy-table-scroll')).toBeInTheDocument();
+  expect(screen.getByRole('columnheader', { name: 'Phase' })).toBeVisible();
+  expect(screen.getByRole('cell', { name: 'Synthèse' })).toBeVisible();
+});
+
+test('assistant markup cannot create raw HTML controls or automatically load remote images', async () => {
+  api.post.mockResolvedValueOnce({
+    data: {
+      response: '<button>Un contrôle externe</button>\n\n![Image externe](https://example.test/asset.png)\n\n[Référence](https://example.test/source)\n\n[Fichier local](file:///notes.txt)',
+    },
+  });
+  render(<Chatbot />);
+  open();
+  send('Une réponse avec références');
+
+  const reference = await screen.findByRole('link', { name: 'Référence' });
+  expect(reference).toHaveAttribute('href', 'https://example.test/source');
+  expect(reference).toHaveAttribute('rel', 'noopener noreferrer');
+  expect(screen.queryByRole('button', { name: 'Un contrôle externe' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('img', { name: 'Image externe' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Fichier local' })).not.toBeInTheDocument();
+});
+
+test('a truncated reply can be continued without repeating its question', async () => {
+  api.post
+    .mockResolvedValueOnce({ data: { response: '### Première partie\n\nUn point important.', truncated: true } })
+    .mockResolvedValueOnce({ data: { response: 'Voici la suite.' } });
+  render(<Chatbot />);
+  open();
+  send('Explique cette notion');
+
+  const continuation = await screen.findByRole('button', { name: 'Continuer la réponse' });
+  expect(screen.getByRole('status')).toHaveTextContent('atteint la limite de longueur');
+  fireEvent.click(continuation);
+  expect(await screen.findByText('Voici la suite.')).toBeVisible();
+  expect(screen.getAllByText('Explique cette notion')).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: 'Continuer la réponse' })).not.toBeInTheDocument();
+  expect(api.post).toHaveBeenLastCalledWith('/ai/chat', {
+    message: expect.stringContaining('à partir du dernier point'),
+    conversationHistory: [
+      { role: 'user', content: 'Explique cette notion' },
+      { role: 'assistant', content: expect.stringContaining('Un point important.') },
+    ],
+  }, expect.objectContaining({ signal: expect.anything() }));
+});
+
 test('Arabic controls and starter questions are available, and Escape restores focus', () => {
   mockLanguage = 'ar';
   const { container } = render(<Chatbot />);

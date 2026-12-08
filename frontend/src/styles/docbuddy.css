@@ -23,7 +23,9 @@
   margin: 0;
 }
 
-.docbuddy :is(button, textarea):focus-visible {
+.docbuddy :is(button, textarea):focus-visible,
+.docbuddy-markdown a:focus-visible,
+.docbuddy-table-scroll:focus-visible {
   outline: 3px solid #1854b8;
   outline-offset: 3px;
 }
@@ -187,6 +189,149 @@
   align-self: flex-start;
   border-end-start-radius: 4px;
   background: #fff;
+}
+
+.docbuddy-markdown {
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.docbuddy .docbuddy-markdown :where(h3, h4, h5, p, ul, ol, blockquote, pre, hr, table) {
+  margin: 0;
+}
+
+.docbuddy .docbuddy-markdown :is(h3, h4, h5) {
+  font-weight: 750;
+  line-height: 1.35;
+}
+
+.docbuddy-markdown h3 {
+  font-size: 1rem;
+}
+
+.docbuddy-markdown h4 {
+  font-size: 0.9375rem;
+}
+
+.docbuddy-markdown h5 {
+  font-size: inherit;
+}
+
+.docbuddy .docbuddy-markdown > * + *,
+.docbuddy .docbuddy-markdown :where(li, blockquote) > * + * {
+  margin-block-start: 0.75em;
+}
+
+.docbuddy-markdown :is(ul, ol) {
+  padding-inline-start: 1.5em;
+  list-style-position: outside;
+}
+
+.docbuddy-markdown ul {
+  list-style-type: disc;
+}
+
+.docbuddy-markdown ol {
+  list-style-type: decimal;
+}
+
+.docbuddy-markdown li + li {
+  margin-block-start: 0.25em;
+}
+
+.docbuddy-markdown .task-list-item {
+  list-style-type: none;
+}
+
+.docbuddy-markdown .task-list-item input {
+  margin-inline-end: 0.3em;
+  accent-color: var(--docbuddy-green);
+}
+
+.docbuddy-markdown hr {
+  border: 0;
+  border-block-start: 1px solid var(--docbuddy-border);
+}
+
+.docbuddy-markdown blockquote {
+  padding: 0.5em 0.8em;
+  border-inline-start: 3px solid #6c9c8b;
+  background: #f3f8f6;
+  color: var(--docbuddy-muted);
+}
+
+.docbuddy-markdown strong {
+  font-weight: 750;
+}
+
+.docbuddy-markdown a {
+  color: #1854b8;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.docbuddy-markdown code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+
+.docbuddy-markdown :not(pre) > code,
+.docbuddy-markdown pre {
+  border-radius: 5px;
+  background: #eaf3ef;
+}
+
+.docbuddy-markdown :not(pre) > code {
+  padding: 0.1em 0.3em;
+}
+
+.docbuddy-markdown pre {
+  padding: 0.65em 0.8em;
+  direction: ltr;
+  text-align: start;
+  white-space: pre-wrap;
+}
+
+.docbuddy-table-scroll {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border: 1px solid var(--docbuddy-border);
+  border-radius: 8px;
+}
+
+.docbuddy-table-scroll table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.docbuddy-table-scroll :is(th, td) {
+  min-inline-size: 5.5rem;
+  padding: 0.55em 0.65em;
+  vertical-align: top;
+}
+
+.docbuddy-table-scroll :is(th, td):not([align]) {
+  text-align: start;
+}
+
+.docbuddy-table-scroll thead {
+  background: #eaf5ef;
+}
+
+.docbuddy-table-scroll :is(th, td):not(:first-child) {
+  border-inline-start: 1px solid var(--docbuddy-border);
+}
+
+.docbuddy-table-scroll tr:not(:last-child) td,
+.docbuddy-table-scroll thead th {
+  border-block-end: 1px solid var(--docbuddy-border);
 }
 
 .docbuddy-welcome {

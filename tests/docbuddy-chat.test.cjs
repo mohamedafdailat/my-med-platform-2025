@@ -55,7 +55,7 @@ test('public DocBuddy endpoint keeps the response contract and forwards only bou
     model: ' local-model ',
     fetchCompletion: async (url, options) => {
       providerCalls.push({ url, options });
-      return Response.json({ choices: [{ message: { content: 'Révisons le cœur. مراجعة القلب.' } }] });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'Révisons le cœur. مراجعة القلب.' } }] });
     },
   });
 
@@ -74,11 +74,29 @@ test('public DocBuddy endpoint keeps the response contract and forwards only bou
   assert.equal(options.headers.Authorization, 'Bearer local-test-key');
   const completion = JSON.parse(options.body);
   assert.equal(completion.model, 'local-model');
+  assert.equal(completion.max_completion_tokens, 2400);
+  assert.equal(completion.max_tokens, undefined);
   assert.equal(completion.messages.length, 14);
   assert.equal(completion.messages[0].role, 'system');
   assert.deepEqual(completion.messages[1], { role: 'user', content: 'Tour 1' });
   assert.deepEqual(completion.messages.at(-2), { role: 'assistant', content: 'a'.repeat(5000) });
   assert.deepEqual(completion.messages.at(-1), { role: 'user', content: 'Explique le cœur.' });
+});
+
+test('a provider length finish returns the available answer and marks it as truncated', async t => {
+  const partialAnswer = '## Comparaison\n\n| Région | Rôle |\n| --- | --- |\n| Cortex |';
+  const { send } = await startChat(t, {
+    fetchCompletion: async () => Response.json({ choices: [{
+      finish_reason: 'length',
+      message: { content: partialAnswer, reasoning: 'provider-only' },
+    }] }),
+  });
+
+  const response = await send({ message: 'Aide-moi à réviser.' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    response: partialAnswer, provider: 'groq', model: 'openai/gpt-oss-20b', truncated: true,
+  });
 });
 
 test('invalid input fails before contacting the provider', async t => {
