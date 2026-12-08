@@ -206,6 +206,9 @@ app.use(
           'https://www.gstatic.com',
           'https://www.googletagmanager.com',
           'https://cdnjs.cloudflare.com',
+          'https://www.youtube.com/iframe_api',
+          // The bootstrap loads the widget API from a versioned player path.
+          'https://www.youtube.com/s/player/',
         ],
 
         scriptSrcAttr: ["'none'"],
