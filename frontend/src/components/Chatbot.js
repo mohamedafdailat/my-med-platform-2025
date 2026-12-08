@@ -1,275 +1,293 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Bot, Send, SquarePen, X } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import api from '../services/api';
+import '../styles/docbuddy.css';
 
-const Chatbot = () => {
+const copy = {
+  fr: {
+    open: 'Ouvrir DocBuddy',
+    close: 'Fermer DocBuddy',
+    newChat: 'Nouvelle conversation',
+    conversation: 'Conversation avec DocBuddy',
+    welcome: 'Que veux-tu réviser ?',
+    introduction: 'Pose une question ou choisis un exemple pour commencer.',
+    prompts: [
+      'Explique-moi le cycle cardiaque simplement.',
+      'Pose-moi un QCM sur la physiologie respiratoire.',
+      'Aide-moi à préparer un plan de révision en anatomie.',
+    ],
+    question: 'Ta question',
+    placeholder: 'Écris ta question…',
+    send: 'Envoyer',
+    thinking: 'DocBuddy prépare sa réponse…',
+    stop: 'Arrêter',
+    stopped: 'Réponse interrompue.',
+    retry: 'Réessayer',
+    edit: 'Modifier la question',
+    invalid: 'Cette question n’a pas pu être envoyée. Modifie-la puis réessaie.',
+    busy: 'DocBuddy reçoit beaucoup de demandes. Réessaie dans un instant.',
+    timeout: 'La réponse prend trop de temps. Tu peux réessayer.',
+    unavailable: 'DocBuddy est momentanément indisponible.',
+    failed: 'DocBuddy n’a pas pu répondre. Vérifie ta connexion et réessaie.',
+  },
+  ar: {
+    open: 'فتح DocBuddy',
+    close: 'إغلاق DocBuddy',
+    newChat: 'محادثة جديدة',
+    conversation: 'محادثة مع DocBuddy',
+    welcome: 'ماذا تريد أن تراجع؟',
+    introduction: 'اطرح سؤالًا أو اختر مثالًا للبدء.',
+    prompts: [
+      'اشرح لي دورة القلب ببساطة.',
+      'اطرح عليّ سؤال اختيار من متعدد عن فسيولوجيا التنفس.',
+      'ساعدني في إعداد خطة لمراجعة علم التشريح.',
+    ],
+    question: 'سؤالك',
+    placeholder: 'اكتب سؤالك…',
+    send: 'إرسال',
+    thinking: 'يُحضّر DocBuddy إجابته…',
+    stop: 'إيقاف',
+    stopped: 'تم إيقاف الرد.',
+    retry: 'إعادة المحاولة',
+    edit: 'تعديل السؤال',
+    invalid: 'تعذّر إرسال هذا السؤال. عدّله ثم أعد المحاولة.',
+    busy: 'يتلقى DocBuddy طلبات كثيرة. أعد المحاولة بعد قليل.',
+    timeout: 'استغرق الرد وقتًا طويلًا. يمكنك إعادة المحاولة.',
+    unavailable: 'DocBuddy غير متاح مؤقتًا.',
+    failed: 'تعذّر على DocBuddy الرد. تحقّق من اتصالك ثم أعد المحاولة.',
+  },
+};
+
+const recoveryByStatus = {
+  400: 'invalid',
+  413: 'invalid',
+  429: 'busy',
+  503: 'unavailable',
+  504: 'timeout',
+};
+
+function DocBuddy({ language }) {
+  const t = copy[language] || copy.fr;
   const [isOpen, setIsOpen] = useState(false);
-  const [messages, setMessages] = useState([]);
+  const [turns, setTurns] = useState([]);
+  const [pending, setPending] = useState(null);
   const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState('');
-  const messagesEndRef = useRef(null);
-  const abortControllerRef = useRef(null);
+  const request = useRef(null);
+  const nextId = useRef(0);
+  const triggerRef = useRef(null);
+  const restoreTriggerFocus = useRef(false);
+  const composerRef = useRef(null);
+  const logRef = useRef(null);
+  const loading = pending?.state === 'loading';
 
-  const welcomeMessage = useMemo(() => ({
-    id: 'welcome',
-    sender: 'bot',
-    text: 'Salut ! Je suis DocBuddy, ton assistant medical. Pose-moi tes questions sur la medecine.',
-    timestamp: Date.now(),
-  }), []);
-
-  useEffect(() => {
-    if (messages.length === 0) {
-      setMessages([welcomeMessage]);
-    }
-  }, [welcomeMessage, messages.length]);
-
-  const updateLoadingMessage = useCallback((replacement) => {
-    setMessages((prev) => {
-      const updated = [...prev];
-      const lastIndex = updated.length - 1;
-
-      if (updated[lastIndex]?.isLoading) {
-        updated[lastIndex] = replacement;
-      }
-
-      return updated;
-    });
+  const cancelRequest = useCallback(() => {
+    const active = request.current;
+    request.current = null;
+    active?.abort();
   }, []);
 
-  const sendMessage = useCallback(async (event) => {
-    event?.preventDefault();
-    if (!input.trim() || isLoading) return;
+  useEffect(() => cancelRequest, [cancelRequest]);
 
-    const currentInput = input.trim();
-    setInput('');
-    setError('');
+  useEffect(() => {
+    if (isOpen) {
+      composerRef.current?.focus({ preventScroll: true });
+    } else if (restoreTriggerFocus.current) {
+      restoreTriggerFocus.current = false;
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+  }, [isOpen]);
 
-    const userMessage = {
-      id: Date.now(),
-      sender: 'user',
-      text: currentInput,
-      timestamp: Date.now(),
-    };
+  useEffect(() => {
+    const log = logRef.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [isOpen, turns, pending, language]);
 
-    setMessages((prev) => [...prev, userMessage]);
-    setIsLoading(true);
+  async function ask(question) {
+    if (request.current || !question) return;
 
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: Date.now() + 1,
-        sender: 'bot',
-        text: 'Je reflechis...',
-        isLoading: true,
-        timestamp: Date.now(),
-      },
+    const controller = new AbortController();
+    request.current = controller;
+    setPending({ question, state: 'loading' });
+    const conversationHistory = turns.slice(-5).flatMap(turn => [
+      { role: 'user', content: turn.question },
+      { role: 'assistant', content: turn.answer.slice(0, 5000) },
     ]);
 
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-
-    abortControllerRef.current = new AbortController();
-
     try {
-      const conversationHistory = messages
-        .filter((message) => !message.isLoading && message.id !== 'welcome')
-        .slice(-10)
-        .map((message) => ({
-          role: message.sender === 'user' ? 'user' : 'assistant',
-          content: message.text,
-        }));
-
-      const response = await api.post(
-        '/ai/chat',
-        {
-          message: currentInput,
-          conversationHistory,
-        },
-        {
-          signal: abortControllerRef.current.signal,
-        }
-      );
-
-      const botResponseText = response.data?.response;
-
-      if (!botResponseText) {
-        throw new Error('Reponse vide du serveur');
-      }
-
-      updateLoadingMessage({
-        id: Date.now() + 2,
-        sender: 'bot',
-        text: botResponseText,
-        timestamp: Date.now(),
+      const { data } = await api.post('/ai/chat', { message: question, conversationHistory }, {
+        signal: controller.signal,
+        timeout: 35000,
       });
-    } catch (requestError) {
-      if (requestError.name === 'CanceledError' || requestError.code === 'ERR_CANCELED') {
-        return;
-      }
+      if (request.current !== controller) return;
 
-      const message =
-        requestError.response?.data?.error ||
-        requestError.message ||
-        'Erreur lors de la generation de la reponse';
-
-      console.error('Erreur chatbot:', requestError);
-      setError(message);
-      updateLoadingMessage({
-        id: Date.now() + 3,
-        sender: 'bot',
-        text: `Erreur: ${message}`,
-        isError: true,
-        timestamp: Date.now(),
-      });
+      const answer = typeof data?.response === 'string' ? data.response.trim() : '';
+      if (!answer) throw new Error('Empty chat response');
+      const id = ++nextId.current;
+      setTurns(previous => [...previous, { id, question, answer }]);
+      setPending(null);
+    } catch (error) {
+      if (request.current !== controller) return;
+      const status = error.status ?? error.response?.status;
+      const code = error.originalError?.code ?? error.code;
+      const recovery = recoveryByStatus[status] || (code === 'ECONNABORTED' ? 'timeout' : 'failed');
+      setPending({ question, state: 'error', recovery });
     } finally {
-      setIsLoading(false);
+      if (request.current === controller) request.current = null;
     }
-  }, [input, isLoading, messages, updateLoadingMessage]);
+  }
 
-  const handleKeyPress = useCallback((event) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
-      sendMessage(event);
+  function sendDraft(event) {
+    event.preventDefault();
+    const question = input.trim();
+    if (!question || request.current) return;
+    setInput('');
+    ask(question);
+  }
+
+  function closePanel() {
+    restoreTriggerFocus.current = true;
+    setIsOpen(false);
+  }
+
+  function newChat() {
+    cancelRequest();
+    setTurns([]);
+    setPending(null);
+    setInput('');
+    composerRef.current?.focus();
+  }
+
+  function stopReply() {
+    if (!request.current) return;
+    cancelRequest();
+    setPending({ question: pending.question, state: 'stopped' });
+    composerRef.current?.focus({ preventScroll: true });
+  }
+
+  function selectDraft(question) {
+    setInput(question);
+    composerRef.current?.focus();
+  }
+
+  function editQuestion() {
+    selectDraft(pending.question);
+    setPending(null);
+  }
+
+  function handleComposerKey(event) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      sendDraft(event);
     }
-  }, [sendMessage]);
+  }
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
-
-  useEffect(() => {
-    return () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-    };
-  }, []);
-
-  const clearChat = useCallback(() => {
-    setMessages([welcomeMessage]);
-    setError('');
-  }, [welcomeMessage]);
-
-  const stats = useMemo(() => {
-    const validMessages = messages.filter((message) => !message.isLoading && message.id !== 'welcome');
-    return {
-      total: validMessages.length,
-      user: validMessages.filter((message) => message.sender === 'user').length,
-      bot: validMessages.filter((message) => message.sender === 'bot').length,
-    };
-  }, [messages]);
+  const triggerLabel = isOpen ? t.close : t.open;
 
   return (
-    <>
+    <div className="docbuddy" dir={language === 'ar' ? 'rtl' : 'ltr'}>
       <button
-        onClick={() => setIsOpen(!isOpen)}
-        className={`docbuddy-trigger fixed bottom-6 right-6 w-14 h-14 text-white rounded-full shadow-lg transition-all duration-300 z-50 flex items-center justify-center ${
-          isLoading
-            ? 'bg-yellow-500 hover:bg-yellow-600'
-            : error
-              ? 'bg-red-500 hover:bg-red-600'
-              : 'bg-green-500 hover:bg-green-600'
-        } ${isOpen ? 'scale-110' : 'scale-100'}`}
-        title={`DocBuddy ${isLoading ? '(En cours...)' : error ? '(Erreur)' : '(Pret)'}`}
+        ref={triggerRef}
         type="button"
+        className="docbuddy-trigger"
+        title={triggerLabel}
+        aria-label={triggerLabel}
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? 'docbuddy-panel' : undefined}
+        aria-haspopup="dialog"
+        onClick={() => isOpen ? closePanel() : setIsOpen(true)}
       >
-        {isLoading ? '...' : error ? '!' : 'AI'}
+        {isOpen ? <X size={25} aria-hidden="true" /> : <Bot size={25} aria-hidden="true" />}
       </button>
 
       {isOpen && (
-        <div className="fixed bottom-20 right-6 w-80 h-[500px] bg-white rounded-lg shadow-2xl flex flex-col border-2 border-gray-200 z-50">
-          <div className="p-3 bg-gradient-to-r from-green-500 to-green-600 text-white font-bold rounded-t-lg flex justify-between items-center">
-            <div className="flex items-center space-x-2">
-              <span>DocBuddy</span>
-              {isLoading && <div className="w-2 h-2 bg-white rounded-full animate-pulse" />}
+        <section
+          id="docbuddy-panel"
+          className="docbuddy-panel"
+          role="dialog"
+          aria-labelledby="docbuddy-title"
+          onKeyDown={event => {
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+              event.stopPropagation();
+              closePanel();
+            }
+          }}
+        >
+          <header className="docbuddy-header">
+            <div className="docbuddy-heading">
+              <Bot size={21} aria-hidden="true" />
+              <h2 id="docbuddy-title">DocBuddy</h2>
             </div>
-            <div className="flex gap-1">
-              <button
-                onClick={clearChat}
-                className="text-xs bg-green-600 px-2 py-1 rounded hover:bg-green-700 transition-colors"
-                title="Nouveau chat"
-                type="button"
-              >
-                Reset
+            <div className="docbuddy-header-actions">
+              <button type="button" className="docbuddy-icon-button" title={t.newChat} aria-label={t.newChat} onClick={newChat}>
+                <SquarePen size={18} aria-hidden="true" />
               </button>
-              <button
-                onClick={() => setIsOpen(false)}
-                className="text-xs bg-green-600 px-2 py-1 rounded hover:bg-green-700 transition-colors"
-                title="Fermer"
-                type="button"
-              >
-                X
+              <button type="button" className="docbuddy-icon-button" title={t.close} aria-label={t.close} onClick={closePanel}>
+                <X size={21} aria-hidden="true" />
               </button>
             </div>
-          </div>
+          </header>
 
-          <div className="flex-1 p-3 overflow-y-auto space-y-3 bg-gray-50">
-            {messages.map((message) => (
-              <div
-                key={message.id}
-                className={`p-3 rounded-lg text-sm max-w-xs break-words transition-all duration-200 ${
-                  message.sender === 'user'
-                    ? 'bg-green-100 border border-green-200 ml-auto text-right'
-                    : message.isError
-                      ? 'bg-red-50 border border-red-200 text-red-700'
-                      : 'bg-white border border-gray-200 shadow-sm'
-                }`}
-              >
-                {message.isLoading ? (
-                  <div className="flex items-center space-x-2">
-                    <div className="animate-spin rounded-full h-3 w-3 border-b-2 border-green-500" />
-                    <span className="text-gray-600">DocBuddy reflechit...</span>
-                  </div>
-                ) : (
-                  <div className="whitespace-pre-wrap">{message.text}</div>
-                )}
+          <div className="docbuddy-log" ref={logRef} role="log" aria-label={t.conversation}>
+            {turns.length === 0 && !pending && (
+              <div className="docbuddy-welcome">
+                <h3>{t.welcome}</h3>
+                <p>{t.introduction}</p>
+                <div className="docbuddy-prompts">
+                  {t.prompts.map(prompt => <button key={prompt} type="button" onClick={() => selectDraft(prompt)}>{prompt}</button>)}
+                </div>
               </div>
+            )}
+            {turns.map(turn => (
+              <React.Fragment key={turn.id}>
+                <p className="docbuddy-message docbuddy-question" dir="auto">{turn.question}</p>
+                <p className="docbuddy-message docbuddy-answer" dir="auto">{turn.answer}</p>
+              </React.Fragment>
             ))}
-            <div ref={messagesEndRef} />
-          </div>
-
-          <div className="p-3 border-t bg-white">
-            <form className="flex space-x-2" onSubmit={sendMessage}>
-              <input
-                value={input}
-                onChange={(event) => setInput(event.target.value)}
-                onKeyPress={handleKeyPress}
-                placeholder="Ex: Qu'est-ce que l'anatomie ?"
-                className="flex-1 border-2 border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500"
-                disabled={isLoading}
-                maxLength={500}
-              />
-              <button
-                className="bg-green-500 text-white px-4 py-2 rounded-lg hover:bg-green-600 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-colors"
-                disabled={isLoading || !input.trim()}
-                type="submit"
-              >
-                {isLoading ? '...' : 'Send'}
-              </button>
-            </form>
-
-            {error && (
-              <div className="mt-2 text-xs text-red-600 bg-red-50 p-2 rounded border border-red-200">
-                {error}
+            {pending && <p className="docbuddy-message docbuddy-question" dir="auto">{pending.question}</p>}
+            {loading && (
+              <div className="docbuddy-status">
+                <p role="status">{t.thinking}</p>
+                <button type="button" className="docbuddy-text-action" onClick={stopReply}>{t.stop}</button>
+              </div>
+            )}
+            {pending && !loading && (
+              <div className="docbuddy-recovery">
+                <p role={pending.state === 'error' ? 'alert' : 'status'}>{t[pending.recovery || 'stopped']}</p>
+                {pending.recovery !== 'invalid' && <button type="button" className="docbuddy-text-action" onClick={() => ask(pending.question)}>{t.retry}</button>}
+                <button type="button" className="docbuddy-text-action" onClick={editQuestion}>{t.edit}</button>
               </div>
             )}
           </div>
 
-          <div className="px-3 pb-2 text-xs text-gray-500 text-center bg-gray-50 rounded-b-lg">
-            {isLoading ? (
-              'DocBuddy traite votre demande...'
-            ) : (
-              <div className="flex justify-between items-center">
-                <span>Backend AI proxy</span>
-                <span>{stats.total} messages</span>
-              </div>
-            )}
-          </div>
-        </div>
+          <form className="docbuddy-composer" onSubmit={sendDraft}>
+            <label htmlFor="docbuddy-question" className="sr-only">{t.question}</label>
+            <textarea
+              id="docbuddy-question"
+              ref={composerRef}
+              value={input}
+              onChange={event => setInput(event.target.value)}
+              onKeyDown={handleComposerKey}
+              placeholder={t.placeholder}
+              rows={2}
+              maxLength={500}
+              readOnly={loading}
+              dir={input ? 'auto' : undefined}
+            />
+            <button type="submit" className="docbuddy-send" disabled={loading || !input.trim()} aria-label={t.send} title={t.send}>
+              <Send size={20} aria-hidden="true" />
+            </button>
+          </form>
+        </section>
       )}
-    </>
+    </div>
   );
-};
+}
 
-export default Chatbot;
+export default function Chatbot() {
+  const { user } = useAuth();
+  const { language } = useLanguage();
+
+  // A new session gets a new in-memory conversation and cancels the previous request.
+  return <DocBuddy key={user?.uid ? `account:${user.uid}` : 'guest'} language={language} />;
+}

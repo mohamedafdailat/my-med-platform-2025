@@ -3,6 +3,7 @@ import { createLearningContentRouter } from './src/routes/learningContent.js';
 import { createMediaAccessRouter } from './src/routes/mediaAccess.js';
 import { canReadSemester, getContentAccess, hasCatalogueAccess, isContentSemester } from './src/routes/contentAccess.js';
 import { createCourseCatalogueRouter } from './src/routes/courseCatalogue.js';
+import { createDocBuddyChatHandler } from './src/routes/docBuddyChat.js';
 import admin from 'firebase-admin';
 import cors from 'cors';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -373,86 +374,10 @@ const callXaiChatCompletion = async ({
    AI routes
 ========================================================= */
 
-/**
- * DocBuddy Chat
- * Public route. Uses xAI instead of OpenAI.
- */
-// ==================== AI Chat - DocBuddy (xAI Grok) ====================
-// ==================== AI Chat - DocBuddy (Groq) ====================
-app.post('/api/ai/chat', async (req, res) => {
-  const { message, conversationHistory = [] } = req.body;
-  const GROQ_CHAT_MODEL =
-    process.env.GROQ_CHAT_MODEL?.trim() || 'openai/gpt-oss-20b';
-
-  if (!message || typeof message !== 'string') {
-    return res.status(400).json({ error: 'message is required.' });
-  }
-
-  try {
-    const GROQ_API_KEY = process.env.GROQ_API_KEY?.trim();
-
-    if (!GROQ_API_KEY) {
-      return res.status(503).json({
-        error: 'Cle API Groq non configuree sur le serveur.'
-      });
-    }
-
-    const data = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${GROQ_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: GROQ_CHAT_MODEL,
-        messages: [
-          {
-            role: 'system',
-            content: [
-              "Tu es DocBuddy, un assistant medical amical et pedagogique pour etudiants en medecine.",
-              "Reponds en francais ou en arabe selon la langue de l'utilisateur.",
-              "Sois clair, utile, encourageant et prudent. Ne jamais donner de diagnostic medical definitif."
-            ].join(' ')
-          },
-          ...conversationHistory.slice(-12),
-          { role: 'user', content: message }
-        ],
-        temperature: 0.75,
-        max_tokens: 600,
-      }),
-    });
-
-    if (!data.ok) {
-      const errorText = await data.text();
-      throw new Error(`Groq API error: ${data.status} - ${errorText}`);
-    }
-
-    const result = await data.json();
-    const botResponse =
-      result.choices?.[0]?.message?.content ||
-      "Desole, je n'ai pas pu generer de reponse.";
-
-    return res.json({
-      response: botResponse,
-      provider: 'groq',
-      model: GROQ_CHAT_MODEL
-    });
-
-  } catch (error) {
-    console.error('Groq Chat Error:', error.message);
-
-    const responseBody = {
-      error: "Impossible de contacter le service Groq pour le moment."
-    };
-
-    if (process.env.NODE_ENV === 'development') {
-      responseBody.details = error.message;
-    }
-
-    return res.status(502).json(responseBody);
-  }
-});
-
+app.post('/api/ai/chat', createDocBuddyChatHandler({
+  apiKey: process.env.GROQ_API_KEY,
+  model: process.env.GROQ_CHAT_MODEL,
+}));
 
 app.post('/api/ai/xai-chat', authenticate, async (req, res) => {
   const xaiApiKey = getXaiApiKey();
