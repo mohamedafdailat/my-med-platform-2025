@@ -4,21 +4,38 @@ export const localizedVideoText = (value, language, fallback = '') => {
   return [value[language], value.fr, value.ar].find(text => typeof text === 'string' && text.trim()) || fallback;
 };
 
-export const getYouTubeId = (value) => {
-  if (typeof value !== 'string') return null;
-  if (/^[\w-]{11}$/.test(value)) return value;
+const youtubeHosts = ['youtu.be', 'www.youtu.be', 'youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com'];
+
+const parseYouTubeUrl = (value) => {
   try {
     const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
-    if (!['https:', 'http:'].includes(url.protocol)) return null;
-    const host = url.hostname.toLowerCase();
-    let id;
-    if (host === 'youtu.be' || host === 'www.youtu.be') id = url.pathname.slice(1);
-    else if (['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com'].includes(host)) {
-      const parts = url.pathname.split('/');
-      id = url.pathname === '/watch' ? url.searchParams.get('v') : ['embed', 'shorts', 'live', 'v'].includes(parts[1]) ? parts[2] : null;
-    }
-    return typeof id === 'string' && /^[\w-]{11}$/.test(id) ? id : null;
+    return youtubeHosts.includes(url.hostname) ? url : null;
   } catch { return null; }
+};
+
+export const getYouTubeId = (value) => {
+  if (typeof value !== 'string') return null;
+  const source = value.trim();
+  if (/^[\w-]{11}$/.test(source)) return source;
+  const url = parseYouTubeUrl(source);
+  if (!url) return null;
+
+  const [, page, videoId] = url.pathname.split('/');
+  let id;
+  if (url.hostname.endsWith('youtu.be')) id = page;
+  else if (page === 'watch') id = url.searchParams.get('v');
+  else if (['embed', 'shorts', 'live', 'v'].includes(page)) id = videoId;
+  return typeof id === 'string' && /^[\w-]{11}$/.test(id) ? id : null;
+};
+
+const firstNonEmptyText = (...values) => values.find(value => typeof value === 'string' && value.trim())?.trim() || '';
+
+export const getVideoSource = (data) => {
+  const url = firstNonEmptyText(data.videoUrl, data.youtubeLink, data.url);
+  const storagePath = firstNonEmptyText(data.storagePath, data.filePath);
+  const youtubeId = getYouTubeId(data.youtubeId) || getYouTubeId(url);
+  const type = youtubeId || data.type === 'youtube' || parseYouTubeUrl(url) ? 'youtube' : 'uploaded';
+  return { type, youtubeId, url, storagePath };
 };
 
 export const normalizeVideoCategory = (value) => {
@@ -27,13 +44,22 @@ export const normalizeVideoCategory = (value) => {
   return ({ 'medecine-generale': 'general-medicine', pharmacie: 'pharmacy', cardiologie: 'cardiology', 'sante-dentaire': 'dentaire', 'technologie-medicale': 'technology', autres: 'other' })[key] || key;
 };
 
+const categoryNames = {
+  fr: { 'general-medicine': 'Médecine générale', cardiology: 'Cardiologie', pharmacy: 'Pharmacie', technology: 'Technologie médicale', dentaire: 'Santé dentaire', other: 'Autres' },
+  ar: { 'general-medicine': 'الطب العام', cardiology: 'أمراض القلب', pharmacy: 'الصيدلة', technology: 'التكنولوجيا الطبية', dentaire: 'صحة الأسنان', other: 'أخرى' },
+};
+
+export const localizedVideoCategory = (key, language) => {
+  const labels = categoryNames[language] || categoryNames.fr;
+  return Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : key;
+};
+
 export const videoSearchText = value => value.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
 
 export const normalizeVideo = (id, data = {}) => {
   if (data.status === 'inactive') return null;
-  const source = data.videoUrl || data.youtubeLink || data.url || '';
-  const youtubeId = getYouTubeId(data.youtubeId) || getYouTubeId(source);
-  if (!youtubeId && !source && !data.storagePath && !data.filePath) return null;
+  const { type, youtubeId, url, storagePath } = getVideoSource(data);
+  if (!youtubeId && !url && !storagePath) return null;
   // The player resolves protected media. Cards and sharing never expose its raw URL.
-  return { id, title: data.title, description: data.description, category: normalizeVideoCategory(data.category), uploadedAt: data.uploadedAt || data.createdAt, semester: data.semester, duration: typeof data.duration === 'string' ? data.duration : '', youtubeId, type: youtubeId ? 'youtube' : 'uploaded' };
+  return { id, title: data.title, description: data.description, category: normalizeVideoCategory(data.category), uploadedAt: data.uploadedAt || data.createdAt, semester: data.semester, duration: typeof data.duration === 'string' ? data.duration : '', youtubeId, type };
 };

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useParams, NavLink, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, Share2 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../firebase';
 import {
@@ -7,14 +8,14 @@ import {
   getDoc,
   getDocFromServer,
 } from 'firebase/firestore';
-import { resolveMediaUrl } from '../services/mediaService';
 import { useAuth } from '../contexts/AuthContext';
 import { getVisibleDocuments } from '../services/contentService';
 import { readModuleResource } from '../services/moduleResources';
 import { isAvailableModuleResource } from '../utils/courseModuleResources';
-import { getYouTubeId } from '../utils/videos';
+import { getVideoSource, localizedVideoCategory, localizedVideoText, normalizeVideoCategory } from '../utils/videos';
 import FlashcardGenerator from './FlashcardGenerator';
 import QCMPlayer from './QCMPlayer.js';
+import VideoPlayback from './VideoPlayback';
 
 const getLocalizedText = (textObj, language) => {
   if (typeof textObj === 'string') return textObj;
@@ -41,7 +42,12 @@ const VideoPlayer = () => {
   const { id } = useParams();
   const { language } = useLanguage();
   const { user } = useAuth();
-  const navigate = useNavigate();
+  const { state } = useLocation();
+  const librarySearch = state?.videoLibrarySearch;
+  const libraryPath = {
+    pathname: '/videos',
+    search: typeof librarySearch === 'string' && librarySearch.startsWith('?') ? librarySearch : '',
+  };
   const [searchParams, setSearchParams] = useSearchParams();
   const focusedQcmId = searchParams.get('qcm');
 
@@ -52,9 +58,8 @@ const VideoPlayer = () => {
   const [error, setError] = useState(null);
   const [relatedError, setRelatedError] = useState(false);
   const requestVersion = useRef(0);
-  const playbackPosition = useRef(0);
 
-  const [videoError, setVideoError] = useState(false);
+  const [shareStatus, setShareStatus] = useState('');
   const [activeTab, setActiveTab] = useState(focusedQcmId ? 'qcm' : 'overview');
 
   const [currentFlashcard, setCurrentFlashcard] = useState(0);
@@ -71,14 +76,6 @@ const VideoPlayer = () => {
       loadingError: {
         fr: 'Erreur lors du chargement de la vidéo',
         ar: 'خطأ أثناء تحميل الفيديو',
-      },
-      noVideoLink: {
-        fr: 'Aucun lien vidéo disponible.',
-        ar: 'لا يوجد رابط فيديو متاح.',
-      },
-      videoLoadError: {
-        fr: 'Erreur lors du chargement de la vidéo',
-        ar: 'خطأ في تحميل الفيديو',
       },
       backToLibrary: {
         fr: 'Retour à la bibliothèque',
@@ -115,8 +112,9 @@ const VideoPlayer = () => {
       duration: { fr: 'Durée', ar: 'المدة' },
       category: { fr: 'Catégorie', ar: 'الفئة' },
       uploadedAt: { fr: 'Ajouté le', ar: 'تاريخ الإضافة' },
-      watchOnYoutube: { fr: 'Voir sur YouTube', ar: 'مشاهدة على يوتيوب' },
       share: { fr: 'Partager', ar: 'مشاركة' },
+      copied: { fr: 'Lien copié.', ar: 'تم نسخ الرابط.' },
+      shareUnavailable: { fr: 'Le partage est indisponible dans ce navigateur.', ar: 'المشاركة غير متاحة في هذا المتصفح.' },
       keyPoints: { fr: 'Points clés', ar: 'النقاط الرئيسية' },
       objectives: {
         fr: "Objectifs d'apprentissage",
@@ -138,9 +136,10 @@ const VideoPlayer = () => {
       },
       question: { fr: 'Question', ar: 'سؤال' },
       answer: { fr: 'Réponse', ar: 'إجابة' },
-      back: { fr: 'Retour', ar: 'رجوع' },
       youtube: { fr: 'YouTube', ar: 'يوتيوب' },
-      uploadedVideo: { fr: 'Vidéo téléchargée', ar: 'فيديو مرفوع' },
+      uploadedVideo: { fr: 'Vidéo de cours', ar: 'فيديو تعليمي' },
+      noTitle: { fr: 'Vidéo sans titre', ar: 'فيديو بدون عنوان' },
+      studyResources: { fr: 'Ressources de révision', ar: 'موارد المراجعة' },
       qcmPreview: { fr: 'Aperçu des questions :', ar: 'لمحة عن الأسئلة:' },
       otherQuestions: { fr: 'autres questions', ar: 'أسئلة أخرى' },
       comingFlashcards: {
@@ -158,19 +157,6 @@ const VideoPlayer = () => {
   const t = useCallback(
     (key) => getLocalizedText(translations[key], language) || key,
     [language, translations]
-  );
-
-  const isValidYouTubeId = useCallback(
-    (youtubeId) => Boolean(youtubeId && /^[a-zA-Z0-9_-]{11}$/.test(youtubeId)),
-    []
-  );
-
-  const getYouTubeEmbedUrl = useCallback(
-    (youtubeId) => {
-      if (!isValidYouTubeId(youtubeId)) return null;
-      return `https://www.youtube-nocookie.com/embed/${youtubeId}?rel=0&modestbranding=1`;
-    },
-    [isValidYouTubeId]
   );
 
   const formatDate = useCallback(
@@ -208,7 +194,7 @@ const VideoPlayer = () => {
 
     setLoading(true);
     setError(null);
-    setVideoError(false);
+    setShareStatus('');
     setRelatedError(false);
     setVideo(null);
     setFlashcards([]);
@@ -230,42 +216,19 @@ const VideoPlayer = () => {
         return;
       }
 
-      const sourceYoutubeId = getYouTubeId(data.youtubeId);
-      const rawVideoUrl = await resolveMediaUrl('videos', id, data.videoUrl || data.youtubeLink || data.url || (sourceYoutubeId ? `https://www.youtube.com/watch?v=${sourceYoutubeId}` : ''), data.storagePath || data.filePath).catch((error) => {
-        if (focusedQcmId) return '';
-        throw error;
-      });
-      if (version !== requestVersion.current) return;
-
-      if (!rawVideoUrl && !focusedQcmId) {
-        setError(t('noVideoLink'));
-        return;
-      }
-
-      const detectedYoutubeId = sourceYoutubeId || getYouTubeId(rawVideoUrl);
-
       const videoData = {
         id: docSnap.id,
-        title: data.title || { fr: 'Vidéo sans titre', ar: 'فيديو بدون عنوان' },
+        title: data.title,
         description: data.description || { fr: '', ar: '' },
         summary: data.summary || { fr: '', ar: '' },
         keyPoints: data.keyPoints || { fr: [], ar: [] },
         objectives: data.objectives || { fr: [], ar: [] },
-        videoUrl: rawVideoUrl,
-        fileName: data.fileName || '',
-        fileSize: data.fileSize || 0,
-        fileType: data.fileType || '',
+        source: getVideoSource(data),
+        fileType: typeof data.fileType === 'string' ? data.fileType : '',
         uploadedAt: data.uploadedAt || data.createdAt || null,
-        uploadedBy: data.uploadedBy || '',
         category: data.category || 'other',
         duration: data.duration || '',
-        type: detectedYoutubeId ? 'youtube' : 'uploaded',
-        youtubeId: detectedYoutubeId,
       };
-
-      if (videoData.youtubeId) {
-        videoData.type = 'youtube';
-      }
 
       setVideo(videoData);
       setLoading(false);
@@ -317,7 +280,7 @@ const VideoPlayer = () => {
       });
 
       setQcms(qcmsData);
-    } catch (err) {
+    } catch {
       if (version === requestVersion.current) setError(t('loadingError'));
     } finally {
       if (version === requestVersion.current) setLoading(false);
@@ -327,7 +290,6 @@ const VideoPlayer = () => {
   const cancelVideoRequest = useCallback(() => { ++requestVersion.current; }, []);
 
   useEffect(() => {
-    playbackPosition.current = 0;
     fetchVideoData();
     return cancelVideoRequest;
   }, [fetchVideoData, cancelVideoRequest]);
@@ -338,18 +300,15 @@ const VideoPlayer = () => {
     if (focusedQcmId) setActiveTab('qcm');
   }, [id, focusedQcmId, user?.uid]);
 
-  const handleVideoError = useCallback(() => {
-    setVideoError(true);
-  }, []);
-
   const handleShare = useCallback(async () => {
     if (!video) return;
 
+    setShareStatus('');
     try {
       const shareUrl = `${window.location.origin}/videos/${encodeURIComponent(id)}`;
 
-      const shareTitle = getLocalizedText(video.title, language);
-      const shareDescription = getLocalizedText(video.description, language);
+      const shareTitle = localizedVideoText(video.title, language, t('noTitle'));
+      const shareDescription = localizedVideoText(video.description, language);
 
       if (navigator.share) {
         await navigator.share({
@@ -359,12 +318,14 @@ const VideoPlayer = () => {
         });
       } else if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(shareUrl);
-        alert(language === 'fr' ? 'Lien copié.' : 'تم نسخ الرابط.');
+        setShareStatus('copied');
+      } else {
+        setShareStatus('shareUnavailable');
       }
     } catch (shareError) {
-      console.error('Erreur lors du partage:', shareError);
+      if (shareError.name !== 'AbortError') setShareStatus('shareUnavailable');
     }
-  }, [video, language, id]);
+  }, [video, language, id, t]);
 
   const nextFlashcard = useCallback(() => {
     if (flashcards.length === 0) return;
@@ -436,76 +397,6 @@ const VideoPlayer = () => {
         return 'bg-gray-100 text-gray-800';
     }
   }, []);
-
-  const renderVideoPlayer = () => {
-    if (!video) return null;
-
-    if (video.type === 'youtube' && video.youtubeId) {
-      const embedUrl = getYouTubeEmbedUrl(video.youtubeId);
-
-      if (embedUrl && !videoError) {
-        return (
-          <div className="aspect-video bg-black rounded-lg overflow-hidden">
-            <iframe
-              src={embedUrl}
-              title={getLocalizedText(video.title, language)}
-              className="w-full h-full"
-              frameBorder="0"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-              onError={handleVideoError}
-            />
-          </div>
-        );
-      }
-    }
-
-    if (video.type === 'uploaded' && video.videoUrl && !videoError) {
-      return (
-        <div className="aspect-video bg-black rounded-lg overflow-hidden">
-          <video
-            key={video.videoUrl}
-            className="w-full h-full"
-            controls
-            preload="metadata"
-            onError={handleVideoError}
-            onTimeUpdate={event => { playbackPosition.current = event.currentTarget.currentTime; }}
-            onLoadedMetadata={event => { if (playbackPosition.current > 0) event.currentTarget.currentTime = playbackPosition.current; }}
-          >
-            <source src={video.videoUrl} type={video.fileType || 'video/mp4'} />
-            {t('videoLoadError')}
-          </video>
-        </div>
-      );
-    }
-
-    return (
-      <div className="aspect-video bg-gray-100 rounded-lg flex items-center justify-center">
-        <div className="text-center p-8">
-          <div className="w-20 h-20 bg-gray-200 rounded-full flex items-center justify-center mx-auto mb-4">
-            <svg
-              className="w-10 h-10 text-gray-400"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2"
-                d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"
-              />
-            </svg>
-          </div>
-
-          <p className="text-gray-500 text-lg">
-            {videoError ? t('videoLoadError') : t('noVideoLink')}
-          </p>
-          {videoError && <button type="button" onClick={fetchVideoData} className="btn-primary mt-4">{t('retry')}</button>}
-        </div>
-      </div>
-    );
-  };
 
   const OverviewTab = () => {
     const objectives = normalizeLocalizedArray(video.objectives, language);
@@ -621,7 +512,7 @@ const VideoPlayer = () => {
                   {t('category')}:
                 </span>
                 <span className="text-sm text-gray-800 bg-blue-100 px-2 py-1 rounded">
-                  {video.category}
+                  {localizedVideoCategory(normalizeVideoCategory(video.category), language)}
                 </span>
               </div>
             )}
@@ -631,7 +522,7 @@ const VideoPlayer = () => {
                 <span className="text-sm font-medium text-gray-600">
                   {t('duration')}:
                 </span>
-                <span className="text-sm text-gray-800">{video.duration}</span>
+                <bdi className="text-sm text-gray-800">{video.duration}</bdi>
               </div>
             )}
 
@@ -944,10 +835,9 @@ const VideoPlayer = () => {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
-        <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mb-4" />
-          <p className="text-xl text-gray-700 font-medium">{t('loading')}</p>
+      <div className="video-page" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+        <div className="vp-container">
+          <div className="vp-playback-error" role="status">{t('loading')}</div>
         </div>
       </div>
     );
@@ -955,31 +845,14 @@ const VideoPlayer = () => {
 
   if (error || !video) {
     return (
-      <div className="flex items-center justify-center min-h-screen bg-gradient-to-br from-red-50 to-pink-100">
-        <div className="bg-white rounded-xl shadow-lg p-8 max-w-md mx-4 text-center">
-          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
-            ⚠️
-          </div>
-
-          <h2 className="text-2xl font-bold text-gray-800 mb-4">Oops!</h2>
-
-          <p className="text-gray-600 mb-6">{error || t('videoNotFound')}</p>
-
-          <div className="flex flex-col sm:flex-row gap-3 justify-center">
-            <button
-              type="button"
-              onClick={fetchVideoData}
-              className="btn-primary flex items-center justify-center px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-            >
-              {t('retry')}
-            </button>
-
-            <NavLink
-              to="/videos"
-              className="btn-secondary px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-colors"
-            >
-              {t('backToLibrary')}
-            </NavLink>
+      <div className="video-page" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+        <div className="vp-container">
+          <Link to={libraryPath} className="vp-back">
+            <ArrowLeft size={17} aria-hidden="true" />{t('backToLibrary')}
+          </Link>
+          <div className="vp-playback vp-playback-error">
+            <div role="alert"><h1>{error || t('videoNotFound')}</h1></div>
+            <button type="button" className="vp-action" onClick={fetchVideoData}>{t('retry')}</button>
           </div>
         </div>
       </div>
@@ -1009,62 +882,33 @@ const VideoPlayer = () => {
     },
   ];
 
+  const title = localizedVideoText(video.title, language, t('noTitle'));
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-blue-50" dir={language === 'ar' ? 'rtl' : 'ltr'}>
-      <div className="container mx-auto px-4 py-8">
-        <div className="bg-white rounded-xl shadow-lg mb-8 overflow-hidden">
-          <div
-            className={`bg-gradient-to-r ${
-              video.type === 'youtube'
-                ? 'from-red-600 to-red-700'
-                : 'from-blue-600 to-indigo-700'
-            } px-6 py-8`}
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex-1">
-                <h1 className="text-3xl md:text-4xl font-bold text-white mb-4">
-                  {getLocalizedText(video.title, language)}
-                </h1>
-
-                <div className="flex items-center text-blue-100">
-                  <span>{video.type === 'youtube' ? t('youtube') : t('uploadedVideo')}</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3 ml-4">
-                {video.type === 'youtube' && video.youtubeId && (
-                  <a
-                    href={`https://www.youtube.com/watch?v=${video.youtubeId}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center px-3 py-2 bg-white bg-opacity-20 text-white rounded-lg hover:bg-opacity-30 transition-colors"
-                    title={t('watchOnYoutube')}
-                  >
-                    ▶
-                  </a>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleShare}
-                  className="flex items-center px-3 py-2 bg-white bg-opacity-20 text-white rounded-lg hover:bg-opacity-30 transition-colors"
-                  title={t('share')}
-                >
-                  ↗
-                </button>
-              </div>
-            </div>
+    <div className="video-page" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+      <div className="vp-container">
+        <Link to={libraryPath} className="vp-back">
+          <ArrowLeft size={17} aria-hidden="true" />{t('backToLibrary')}
+        </Link>
+        <header className="vp-header">
+          <div className="vp-header-main">
+            <h1>{title}</h1>
+            <p>{t(video.source.type === 'youtube' ? 'youtube' : 'uploadedVideo')}</p>
           </div>
-        </div>
+          <div>
+            <button type="button" onClick={handleShare} className="vp-action">
+              <Share2 size={17} aria-hidden="true" />{t('share')}
+            </button>
+            {shareStatus && <p className="vp-share-status" role="status">{t(shareStatus)}</p>}
+          </div>
+        </header>
 
-        <div className="bg-white rounded-xl shadow-lg overflow-hidden mb-8">
-          {renderVideoPlayer()}
-        </div>
+        <VideoPlayback key={video.id} video={video} title={title} language={language} />
 
-        <div className="bg-white rounded-xl shadow-lg mb-8">
-          {relatedError && <p role="status" className="p-4 text-sm text-amber-800 bg-amber-50">{language === 'ar' ? 'بعض الموارد الإضافية غير متاحة مؤقتاً. يمكنك متابعة مشاهدة الفيديو.' : 'Certaines ressources complémentaires sont momentanément indisponibles. Vous pouvez continuer à regarder la vidéo.'}</p>}
-          <div className="border-b border-gray-200 overflow-x-auto">
-            <nav className="flex space-x-8 px-6 min-w-max" aria-label="Tabs">
+        <div className="bg-white rounded-xl shadow-lg">
+          {relatedError && <p role="status" className="p-4 text-sm text-amber-800 bg-amber-50">{language === 'ar' ? 'بعض الموارد الإضافية غير متاحة مؤقتاً.' : 'Certaines ressources complémentaires sont momentanément indisponibles.'}</p>}
+          <div className="border-b border-gray-200">
+            <nav className="vp-resources-nav" aria-label={t('studyResources')}>
               {tabs.map((tab) => (
                 <button
                   type="button"
@@ -1082,7 +926,7 @@ const VideoPlayer = () => {
                     activeTab === tab.id
                       ? 'border-blue-500 text-blue-600'
                       : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-                  } whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm flex items-center`}
+                  } border-b-2 font-medium text-sm`}
                 >
                   {tab.name}
                 </button>
@@ -1096,23 +940,6 @@ const VideoPlayer = () => {
             {activeTab === 'qcm' && <QCMTab />}
             {activeTab === 'summary' && <SummaryTab />}
           </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row justify-between items-center gap-4">
-          <NavLink
-            to="/videos"
-            className="w-full sm:w-auto flex items-center justify-center px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-          >
-            {t('backToLibrary')}
-          </NavLink>
-
-          <button
-            type="button"
-            onClick={() => navigate(-1)}
-            className="w-full sm:w-auto flex items-center justify-center px-6 py-3 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-colors"
-          >
-            {t('back')}
-          </button>
         </div>
       </div>
 
